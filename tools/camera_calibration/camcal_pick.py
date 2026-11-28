@@ -134,7 +134,7 @@ def pick(source, out, pattern=(9, 6), pts_path=None, fps=30.0, max_saved=MAX_SAV
             log(f'  {name}: size {img.shape[1]} x {img.shape[0]} differs from the first frame -- skipped')
             continue
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        corners = find_board(gray, pattern)
+        corners = find_board(gray, pattern, fast=False)   # offline: no FAST_CHECK (it rejects darker boards)
         if corners is None:
             prev, still_since = None, None
             close_still()

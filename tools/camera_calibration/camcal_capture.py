@@ -141,12 +141,19 @@ def view_distance(a, b):
     return math.sqrt(d[0] ** 2 + d[1] ** 2 + dsize ** 2 + 4.0 * (d[3] ** 2 + d[4] ** 2))
 
 
-def find_board(gray, pattern):
-    """Fast detection for the live view (on a smaller copy when the image is large), refined to sub-pixel."""
+def find_board(gray, pattern, fast=True):
+    """Detection on a smaller copy when the image is large, refined to sub-pixel.
+
+    fast=True (the live view): CALIB_CB_FAST_CHECK skips frames without a board quickly -- but it also rejects real
+    boards in darker / low-contrast pictures (Pi recording 2026-11-28: 0 of 60 frames found with it, 44 without).
+    fast=False (offline picking, camcal_pick.py): no quick check.
+    """
     h, w = gray.shape
     s = min(1.0, 960.0 / w)
     small = cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1.0 else gray
-    flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_FAST_CHECK
+    flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE
+    if fast:
+        flags |= cv2.CALIB_CB_FAST_CHECK
     ok, corners = cv2.findChessboardCorners(small, pattern, flags=flags)
     if not ok:
         return None

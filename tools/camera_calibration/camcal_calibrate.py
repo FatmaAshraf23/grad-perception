@@ -81,6 +81,7 @@ def main():
                     help='square size DOWN the board [m] (the --cols direction uses --square); measure 7 squares / 7')
     ap.add_argument('--fix-k3', action='store_true', help='k3 = 0 (normal lenses; job 104: k3 4.3 +- 4.9 = undetermined)')
     ap.add_argument('--tag', default='', help='suffix for the output files')
+    ap.add_argument('--camera-name', default='camera', help='camera_name in the YAML, e.g. pi_camera_v2')
     a = ap.parse_args()
     global FLAGS
     FLAGS = cv2.CALIB_FIX_K3 if a.fix_k3 else 0
@@ -186,7 +187,7 @@ def main():
         Ks[1, :] *= sh / h
         Ks[0, 2] = (K[0, 2] + 0.5) * s - 0.5            # pixel-centre convention when resizing
         Ks[1, 2] = (K[1, 2] + 0.5) * (sh / h) - 0.5
-        open(os.path.join(a.folder, f'calibration_{sw}x{sh}{tg}.yaml'), 'w').write(yaml_text('iphone_iriun', sw, sh, Ks, D))
+        open(os.path.join(a.folder, f'calibration_{sw}x{sh}{tg}.yaml'), 'w').write(yaml_text(a.camera_name, sw, sh, Ks, D))
     say(f'written: calibration_{{{", ".join(f"{x}x{y}" for x, y in sizes)}}}.yaml')
 
     # visual check: the picture with the board nearest an edge, original | undistorted

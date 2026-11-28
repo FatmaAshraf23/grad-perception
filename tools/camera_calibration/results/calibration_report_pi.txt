@@ -1,0 +1,23 @@
+flags: k3 fixed to 0
+54 pictures in /home/fatma/calib_work/captures_pi_bcd, board 9 x 6 inner corners, square 25.00 x 25.14 mm (across x down)
+corners found in 54 of 54 ({'SB': 54})
+
+first pass: RMS 1.202 px over 54 pictures
+  dropped img_006.png: error 2.18 px (median 0.76)
+  dropped img_013.png: error 2.32 px (median 0.76)
+  dropped img_016.png: error 3.06 px (median 0.76)
+  dropped img_017.png: error 3.75 px (median 0.76)
+  dropped img_045.png: error 2.00 px (median 0.76)
+
+FINAL (49 pictures, 1640 x 1232): RMS reprojection error 0.905 px (per picture median 0.728, max 1.700)
+  fx   1267.95 +- 3.27 px    fy   1270.88 +- 3.25 px   (fx/fy 0.9977)
+  cx    804.98 +- 1.79 px    cy    621.83 +- 1.65 px   (image centre 820, 616)
+  D  k1 +0.1204  k2 -0.2636  p1 -0.00133  p2 +0.00503  k3 +0.0000
+     (+- 0.0033 0.0066 0.00042 0.00047 0.0000)
+  field of view: horizontal 65.8 deg, vertical 51.7 deg
+
+HOLD-OUT (20 splits, 40 train / 9 test): train RMS 0.907 px, TEST RMS 0.891 px (max 1.063); fx spread 5.97 px
+  good: test error close to the train error and both < ~0.5 px (at this resolution < ~1 px is usable)
+image covered by corners: 95 % of an 8 x 5 grid (edges matter for distortion)
+board distance 0.29-0.88 m, tilt 1-47 deg
+written: calibration_{1640x1232, 820x616, 410x308}.yaml

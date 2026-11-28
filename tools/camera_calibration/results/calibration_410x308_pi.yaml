@@ -1,0 +1,20 @@
+image_width: 410
+image_height: 308
+camera_name: pi_camera_v2
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [316.988115, 0.000000, 200.869612, 0.000000, 317.718931, 155.081710, 0.000000, 0.000000, 1.000000]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0.120408, -0.263609, -0.001326, 0.005028, 0.000000]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [316.988115, 0.000000, 200.869612, 0.000000, 0.000000, 317.718931, 155.081710, 0.000000, 0.000000, 0.000000, 1.000000, 0.000000]
