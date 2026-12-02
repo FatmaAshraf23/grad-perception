@@ -21,8 +21,12 @@ old frames are skipped, never queued.
 | `sources.py` | `picamera2` (the car), `folder`, `video` (laptop tests); each frame stamped in CLOCK_REALTIME ns |
 | `detectors.py` | `onnx:<file>:<imgsz>` (CPU), `ultralytics:<file>` (laptop reference), `none` (timing tests) |
 | `../camera_publisher/camera_publisher/detection_packet.py` | the UDP packet (shared by both sides) |
-| `test_pi_camera.py` | 21 checks without a Pi or ROS |
+| `test_pi_camera.py` | 27 checks without a Pi or ROS |
 | `compare_onnx.py` | ONNX vs ultralytics vs the labels on real pictures |
+| `probe_packet.py` | latency test: one tiny grey picture (80 × 60) + its stamp per UDP datagram (cam_detect → led_probe) |
+| `led_flash.py` | latency test: switches the green ACT LED at random moments, each switch timed to ~0.01 ms (alone: the LED check) |
+| `led_probe.py` | latency test: blinks the LED and records every tiny picture + every switch (latency_probe's folder format) |
+| `test_led_flash.py`, `test_led_probe.py` | pytest, no Pi: a fake LED folder, a fake camera with planted early stamps |
 
 ## On the car (steps; not yet run on our Pi)
 1. **Model, on the laptop:** `yolo export model=best.pt format=onnx imgsz=320 opset=12` → `best.onnx` (rename
@@ -38,8 +42,23 @@ old frames are skipped, never queued.
    `~/camenv/bin/python ~/ros2_ws/src/pi_camera/cam_detect.py --source picamera2:820x616:30 --detector onnx:$HOME/ros2_ws/src/pi_camera/best_320.onnx:320 --exposure-us 4000 --gain 4`
    It streams the full sensor view (mode 1640 × 1232, the calibrated framing) shrunk to 820 × 616.
 6. **Check:** the bridge's 5-s line (pictures/s, picture → published latency, dropped / lost); `ros2 topic hz /camera/detections`.
-7. **Measure the delay:** `sensor_fusion latency_probe` with the car's camera → `--stamp-offset-ms` (or the fusion's
-   `camera_delay_s`).
+7. **Measure the delay:** the LED test below (or `sensor_fusion latency_probe` with a screen) → `--stamp-offset-ms`
+   (or the fusion's `camera_delay_s`).
+
+## Latency test with the green LED (no screen needed, 2026-12-02)
+How late (or early) are the picture stamps? The fusion places a cone box where the car was at its picture's stamp.
+1. Camera with the probe on (add the real `--detector` to measure under load):
+   `~/camenv/bin/python cam_detect.py --source picamera2:820x616:30 --detector none --exposure-us 4000 --gain 4 --probe-port 5601`
+2. Point the camera at the Pi's green LED from ~5 cm (blurry is fine; holding it by hand is fine).
+3. `~/camenv/bin/python led_probe.py --seconds 75 --note idle` → `~/latency_tests/led_<time>/` (+ `view.png`: what the camera saw).
+   The LED loses its SD-card blinking (trigger `mmc0`) until `echo mmc0 | sudo tee /sys/class/leds/ACT/trigger` or a reboot.
+   On our Pi 5 the green LED lights when **0** is written to its brightness file (found 2 Dec); the analysis reads
+   which way round it is from the pictures, so nothing needs setting.
+4. Analyse: `python3 -m sensor_fusion.latency_probe --analyze <folder>` (laptop, folder copied) or
+   `ros2 run sensor_fusion latency_probe --analyze <folder>` (container). The report ends with the correction:
+   `--stamp-offset-ms` = minus the measured offset (it is added to every stamp).
+   First result (2 Dec, Pi idle, LED 39 % down the picture): stamps **1.3 ms early** (sharp estimate; median
+   method -4.3 +- 2.1 ms) -- the camera's stamps are good to a few ms.
 
 Exposure: fixed (no auto exposure); 4 ms limits motion blur at speed; raise the gain (or the light) if pictures are dark.
 Clocks: the host and the container share the kernel, so their CLOCK_REALTIME is the same; the bridge drops packets

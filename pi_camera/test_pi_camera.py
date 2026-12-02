@@ -171,6 +171,53 @@ def main():
     check('detector slower than the camera: old frames are SKIPPED (newest wins), never queued',
           tot2['skipped'] >= 20 and tot2['pics'] + tot2['skipped'] >= 38, f"sent {tot2['pics']}, skipped {tot2['skipped']}")
 
+    # ---- latency probe (2026-12-02): a tiny grey copy of EVERY picture (cam_detect --probe-port -> led_probe.py)
+    import probe_packet as pp
+    g = (np.arange(60 * 80) % 251).astype(np.uint8).reshape(60, 80)
+    raw = pp.encode(2 ** 32 + 5, 1_796_000_000_123_456_789, g)
+    n5, s5, g5 = pp.decode(raw)
+    check('thumbnail packet round trip: frame number (wraps at 2^32), nanosecond stamp, every pixel; 4820 bytes',
+          n5 == 5 and s5 == 1_796_000_000_123_456_789 and np.array_equal(g5, g) and len(raw) == 4820)
+    check('bad thumbnail packets refused (too short, wrong start, wrong size, a detection packet)',
+          raises(lambda: pp.decode(raw[:10])) and raises(lambda: pp.decode(b'XXXX' + raw[4:]))
+          and raises(lambda: pp.decode(raw[:-1])) and raises(lambda: pp.decode(b)))
+    rx_det = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx_det.bind(('127.0.0.1', 0))
+    rx_det.settimeout(1.0)
+    rx_th = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    rx_th.bind(('127.0.0.1', 0))
+    rx_th.settimeout(1.0)
+    probe = cd.ProbeSender('127.0.0.1', rx_th.getsockname()[1], (80, 60))
+
+    def drain(sock, dec, out):
+        try:
+            while True:
+                out.append(dec(sock.recvfrom(65535)[0]))
+        except socket.timeout:
+            return out
+    import threading
+    thumbs = []                  # read WHILE it runs (like led_probe): 40 x 4.8 kB can overflow a socket's buffer
+    reader = threading.Thread(target=drain, args=(rx_th, pp.decode, thumbs))
+    reader.start()
+    tot3 = cd.run(sr.make_source(f'folder:{tmp}:30'), SlowDet(), '127.0.0.1', rx_det.getsockname()[1],
+                  log=lambda *_: None, probe=probe)
+    reader.join()
+    dets3 = drain(rx_det, pkt.decode, [])
+    check('probe: a tiny copy of EVERY picture (40), also of those the slow detector skipped, numbered 0..39',
+          len(thumbs) == 40 and [t[0] for t in thumbs] == list(range(40)) and tot3['skipped'] >= 20,
+          f"{len(thumbs)} tiny pictures; detector got {tot3['pics']}, skipped {tot3['skipped']}")
+    check('probe: the tiny picture is the picture shrunk to 80 x 60 grey (picture k has grey level 10 k)',
+          all(t[2].shape == (60, 80) and int(t[2].mean()) == 10 * k for k, t in enumerate(thumbs[:12])))
+    check('probe: the tiny pictures carry exactly the stamps of the detection packets (the stamps the fusion gets)',
+          len(dets3) == tot3['pics'] and {d3['stamp_ns'] for d3 in dets3} <= {t[1] for t in thumbs})
+
+    class BadFrame:
+        img, stamp_ns = None, 1
+    probe2 = cd.ProbeSender('127.0.0.1', rx_th.getsockname()[1])
+    probe2(BadFrame())
+    check('probe never stops the camera: a broken frame is counted as an error, nothing raised',
+          probe2.errors == 1 and probe2.n == 1 and 'errors' in probe2.summary())
+
     print(f'\n{sum(RESULTS)} of {len(RESULTS)} passed')
     return 0 if all(RESULTS) else 1
 

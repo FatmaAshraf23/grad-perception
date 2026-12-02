@@ -24,6 +24,12 @@ Writes <out_dir>/latency_<time>/: report.txt, latency.png, frames.npz, flips.csv
 view_start.jpg / view_end.jpg (what the camera saw when the measurement started / ended: was it aimed, did it move?).
 Exit code 0 = measured (>= 10 switches seen), 2 = not.  Analyse a folder again:
   ros2 run sensor_fusion latency_probe --analyze <folder>
+
+ON THE PI WITHOUT A SCREEN (2026-12-02): pi_camera/led_probe.py blinks the Pi's green LED and records the camera's
+pictures (cam_detect --probe-port) in this node's folder format, with meta.json mode 'led'; then
+  python3 -m sensor_fusion.latency_probe --analyze <folder>   (or ros2 run ... --analyze)
+analyses it the LED way: no clock mapping (one clock), early stamps allowed, the LED followed switch by switch (a
+hand-held camera), switches the Pi paused in or next to a missing picture not counted, a sharper second estimate.
 """
 import csv
 import json
@@ -58,29 +64,54 @@ def pipe_summary(flips):
     return text, (off, drift, t0)
 
 
+def analysis_options(meta):
+    """The analysis a run asked for in meta.json. LED runs (pi_camera/led_probe.py, mode 'led'): follow the LED,
+    allow early stamps (guard), median frame interval, gap check. Other runs: {} = the screen test's way."""
+    if meta.get('mode') != 'led':
+        return {}
+    return dict(pre_s=float(meta.get('pre_s', 0.25)), guard=float(meta.get('guard_s', 0.1)),
+                follow=bool(meta.get('follow', True)), interval=meta.get('interval', 'median'),
+                gap_check=bool(meta.get('gap_check', True)), polarity=meta.get('polarity', 'auto'))
+
+
 def write_results(folder, stamps, recv, cells, dup, flips, dets, use_range, meta, max_delay, min_jump, title):
-    """Analyse the switches flips[use_range[0]:use_range[1]] + write report.txt and latency.png (also used by
-    --analyze). -> (result, report lines)."""
-    pipe, (off, drift, t0) = pipe_summary(flips)
-    use = flips[use_range[0]:use_range[1]]
-    sw = [(f[2] + off + drift * (f[2] - t0), f[1]) for f in use]
-    res = la.analyze(stamps, recv, cells, dup, sw, dets if len(dets) else None, max_delay, min_jump)
-    lines = [title, f"result: {meta.get('reason', '')}"] + la.report_lines(res, pipe)
+    """Analyse the switches flips[use_range[0]:use_range[1]] (an LED run: all of them) + write report.txt and
+    latency.png (also used by --analyze). -> (result, report lines)."""
+    led = meta.get('mode') == 'led'
+    if led:                         # led_probe timed the switches on the stamps' own clock: nothing to map
+        pipe = "switched + timed by led_probe on the Pi, on the stamps' own clock (CLOCK_REALTIME): nothing to convert"
+        sw = [(f[2], f[1]) for f in flips]
+    else:
+        pipe, (off, drift, t0) = pipe_summary(flips)
+        use = flips[use_range[0]:use_range[1]]
+        sw = [(f[2] + off + drift * (f[2] - t0), f[1]) for f in use]
+    res = la.analyze(stamps, recv, cells, dup, sw, dets if len(dets) else None, max_delay, min_jump,
+                     **analysis_options(meta))
+    res['unusable'] = int(meta.get('unusable', 0)) if led else 0
+    lines = [title, f"result: {meta.get('reason', '')}" + (f" ({meta['note']})" if meta.get('note') else '')]
+    lines += la.report_lines(res, pipe, 'led' if led else 'screen')
     with open(os.path.join(folder, 'report.txt'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
     if res['seen'] >= 3:
-        la.plot(res, stamps, cells, os.path.join(folder, 'latency.png'), title)
+        try:
+            la.plot(res, stamps, cells, os.path.join(folder, 'latency.png'), title)
+        except ImportError:
+            lines.append('(no latency.png: matplotlib is not installed here)')
     return res, lines
 
 
 def analyze_folder(folder):
     z = np.load(os.path.join(folder, 'frames.npz'))
     with open(os.path.join(folder, 'flips.csv')) as f:
-        flips = [(int(r['n']), int(r['level']), float(r['t_flasher']), float(r['t_arrival'])) for r in csv.DictReader(f)]
+        rows = list(csv.DictReader(f))
+    # led_probe marks a switch the Pi paused in (write window > 1 ms) with ok 0: its time is unsure, not analysed
+    flips = [(int(r['n']), int(r['level']), float(r['t_flasher']), float(r['t_arrival'])) for r in rows
+             if r.get('ok', '1') != '0']
     with open(os.path.join(folder, 'detections.csv')) as f:
         dets = np.array([[float(r['stamp']), float(r['received']), float(r['latency_ms'])] for r in csv.DictReader(f)])
     with open(os.path.join(folder, 'meta.json')) as f:
         meta = json.load(f)
+    meta['unusable'] = len(rows) - len(flips)
     res, lines = write_results(folder, z['stamps'], z['recv'], z['cells'].astype(np.float32), z['dup'], flips,
                                dets.reshape(-1, 3), (meta.get('measure_from') or 0, meta.get('measure_to')), meta,
                                meta.get('max_delay_s', 0.8),
