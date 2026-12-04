@@ -12,8 +12,15 @@ camera_info: from camera_info_file (camcal_calibrate.py YAML, e.g. calibration_1
 packet's w x h when they differ (a pure shrink of the same view -- the camera must stream the calibrated framing).
 
 Parameters: port 5600, camera_info_file '', frame_id camera_optical_frame, max_age_s 0.5, stats_every_s 5.0
+
+RECEIVING (2026-12-04): a small thread waits on the UDP socket and handles each packet the moment it arrives; the ROS
+executor only runs the stats timer (every stats_every_s). The first version polled the socket from a 200 Hz ROS timer:
+up to 5 ms of added delay, and ~9 % of a Pi 5 core even with NO packets at all (2 Dec control run) -- every timer tick
+wakes rclpy's executor, which in Python costs far more than looking at the socket. Now: no added delay, ~0 % idle.
+The thread and the stats timer share the counters (self.st), so both take self.lock.
 """
 import socket
+import threading
 import time
 
 import rclpy
@@ -46,13 +53,17 @@ class DetectionBridge(Node):
                                               qos_profile_sensor_data)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(('0.0.0.0', self.port))
-        self.sock.setblocking(False)
+        self.sock.settimeout(0.5)            # only so the thread notices shutdown; a packet wakes it at once
         self.last_seq, self.seq_out = None, 0
         self.st = dict(rx=0, pub=0, bad=0, too_old=0, old_seq=0, future=0, lost=0, boxes=0, lat=[], det=[])
         self.last_rx = time.monotonic()
         self.last_stats = time.monotonic()
         self.info_cache = {}
-        self.create_timer(0.005, self.poll)                  # 200 Hz poll: < 5 ms added delay, cheap when idle
+        self.lock = threading.Lock()
+        self.running = True
+        self.create_timer(self.stats_every, self.report)
+        self.rx_thread = threading.Thread(target=self.receive, name='udp_receive', daemon=True)
+        self.rx_thread.start()
         self.get_logger().info(
             f'listening on UDP {self.port} -> /camera/detections (frame {self.frame_id}); camera_info '
             + (f"{self.cal['width']}x{self.cal['height']} from {info_file}" if self.cal else 'NOT published (no file)'))
@@ -78,16 +89,22 @@ class DetectionBridge(Node):
         m.header.stamp, m.header.frame_id = stamp, self.frame_id
         return m
 
-    def poll(self):
-        while True:
+    def receive(self):
+        """the receive thread: wait for a datagram, handle it, wait again -- until destroy_node()"""
+        while self.running:
             try:
                 data, _ = self.sock.recvfrom(65535)
-            except BlockingIOError:
+            except socket.timeout:
+                continue
+            except OSError:                              # the socket was closed: shutting down
                 break
-            self.on_packet(data)
-        self.report()
+            try:
+                with self.lock:
+                    self.on_packet(data)
+            except Exception as e:      # noqa: BLE001 -- one bad packet or publish error must not end the thread
+                self.get_logger().error(f'packet not handled: {e!r}')
 
-    def on_packet(self, data):          # NOT "handle": rclpy Node uses self.handle for its C handle
+    def on_packet(self, data):          # NOT "handle": rclpy Node uses self.handle for its C handle; caller holds lock
         st = self.st
         st['rx'] += 1
         self.last_rx = time.monotonic()
@@ -131,9 +148,11 @@ class DetectionBridge(Node):
         st['det'].append(float(d['det_ms']))
 
     def report(self):
+        with self.lock:
+            self._report()
+
+    def _report(self):
         now = time.monotonic()
-        if now - self.last_stats < self.stats_every:
-            return
         st = self.st
         if st['rx'] == 0:
             self.get_logger().warn(f'no camera packets for {now - self.last_rx:.0f} s -- is cam_detect.py running on the '
@@ -148,6 +167,12 @@ class DetectionBridge(Node):
                 f"bad {st['bad']}; lost (seq gaps) {st['lost']}; stamps in the future {st['future']}")
         self.st = dict(rx=0, pub=0, bad=0, too_old=0, old_seq=0, future=0, lost=0, boxes=0, lat=[], det=[])
         self.last_stats = now
+
+    def destroy_node(self):
+        self.running = False
+        self.rx_thread.join(timeout=2.0)                 # <= 0.5 s: the socket timeout
+        self.sock.close()
+        return super().destroy_node()
 
 
 def main(args=None):
