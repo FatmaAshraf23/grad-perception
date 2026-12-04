@@ -19,7 +19,7 @@ old frames are skipped, never queued.
 |---|---|
 | `cam_detect.py` | the loop: source → detector → UDP; stats every 5 s |
 | `sources.py` | `picamera2` (the car), `folder`, `video` (laptop tests); each frame stamped in CLOCK_REALTIME ns |
-| `detectors.py` | `onnx:<file>:<imgsz>` (CPU), `ultralytics:<file>` (laptop reference), `none` (timing tests) |
+| `detectors.py` | `onnx:<file>:<imgsz>[:<threads>]` (CPU; 2 threads if not given), `ultralytics:<file>` (laptop reference), `none` (timing tests) |
 | `../camera_publisher/camera_publisher/detection_packet.py` | the UDP packet (shared by both sides) |
 | `test_pi_camera.py` | 27 checks without a Pi or ROS |
 | `compare_onnx.py` | ONNX vs ultralytics vs the labels on real pictures |
@@ -30,7 +30,8 @@ old frames are skipped, never queued.
 
 ## On the car (steps; not yet run on our Pi)
 1. **Model, on the laptop:** `yolo export model=best.pt format=onnx imgsz=320 opset=12` → `best.onnx` (rename
-   `best_320.onnx`). Copy it to the Pi: `scp best_320.onnx apex@<pi ip>:~/ros2_ws/src/pi_camera/`.
+   `best_320.onnx`). Copy it to the Pi's `~/models/` (`mkdir -p ~/models` on the Pi first):
+   `scp best_320.onnx apex@<pi ip>:~/models/`.
 2. **Python on the Pi host** (picamera2 comes with Raspberry Pi OS):
    `python3 -m venv --system-site-packages ~/camenv && ~/camenv/bin/pip install onnxruntime opencv-python-headless`
    (`--system-site-packages` so the venv still sees picamera2.) Check: `~/camenv/bin/python -c "import picamera2, onnxruntime"`.
@@ -39,10 +40,14 @@ old frames are skipped, never queued.
 4. **Start the bridge in the container:**
    `ros2 run camera_publisher detection_bridge --ros-args -p camera_info_file:=<path>/calibration_1640x1232_pi.yaml`
 5. **Start the camera on the host:**
-   `~/camenv/bin/python ~/ros2_ws/src/pi_camera/cam_detect.py --source picamera2:820x616:10 --detector onnx:$HOME/ros2_ws/src/pi_camera/best_320.onnx:320 --exposure-us 4000 --gain 4`
+   `~/camenv/bin/python ~/ros2_ws/src/pi_camera/cam_detect.py --source picamera2:820x616:10 --detector onnx:$HOME/models/best_320.onnx:320:1 --exposure-us 4000 --gain 4`
    It streams the full sensor view (mode 1640 × 1232, the calibrated framing) shrunk to 820 × 616, at **10 pictures/s**
    (4 Dec: YOLO keeps up with every picture -- boxes 90 ms after the picture, 0.81 core; at 30/s it skips pictures and
    is slower: 108 ms, 1.1 cores).
+   YOLO runs with **1 thread** (`:320:1`, 4 Dec): with the rest of the car keeping ~2 cores busy, 2 threads sent the
+   boxes 23 ms sooner (68 vs 91 ms), but they need 2 free cores at the same moment and almost doubled the p99
+   response of a 50 Hz control-loop stand-in (5.5 -> 10.4 ms); with 1 thread it stayed at 5.5 ms (5.4 without
+   YOLO). Revisit with the fan, or when the AI HAT takes YOLO off the CPU.
 6. **Check:** the bridge's 5-s line (pictures/s, picture → published latency, dropped / lost); `ros2 topic hz /camera/detections`.
 7. **Measure the delay:** the LED test below (or `sensor_fusion latency_probe` with a screen) → `--stamp-offset-ms`
    (or the fusion's `camera_delay_s`).

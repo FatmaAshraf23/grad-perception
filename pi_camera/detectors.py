@@ -1,7 +1,7 @@
 """detectors.py -- the cone detector behind ONE interface, so the car can switch runtime without touching the rest
 (decision 2026-11-08: CPU first, the Coral later if its runtime installs).
 
-  det = make_detector('onnx:best.onnx:320:2')   YOLO exported to ONNX, onnxruntime on the CPU, 2 threads (the car)
+  det = make_detector('onnx:best.onnx:320:1')   YOLO exported to ONNX, onnxruntime on the CPU, 1 thread (the car, 4 Dec)
   det = make_detector('ultralytics:best.pt')    the training library itself (laptop: reference for the ONNX path)
   det = make_detector('none')                   no boxes (camera timing / latency tests)
   boxes = det(bgr)   -> [(class_name, confidence, u_min, v_min, u_max, v_max)] in pixels of THAT picture

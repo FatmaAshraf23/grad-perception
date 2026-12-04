@@ -12,10 +12,12 @@ Newest picture wins: if the detector is slower than the camera, frames it cannot
 never queued -- an old picture's boxes are worth little at 5 m/s.
 
 Usage (on the Pi host; the container's bridge listens on the same port):
-  python3 cam_detect.py --source picamera2:820x616:10 --detector onnx:best_320.onnx:320:2 [--exposure-us 4000 --gain 4]
+  python3 cam_detect.py --source picamera2:820x616:10 --detector onnx:best_320.onnx:320:1 [--exposure-us 4000 --gain 4]
 10 pictures/s on the car (decided 4 Dec): YOLO 320 needs ~77 ms per picture (1 thread), so at 10/s it checks EVERY
 picture -- boxes 90 ms after the picture (p95 91), 0.81 core. At 30/s it skipped 17 pictures/s and was slower and
 less steady (108 ms, p95 122) for 1.1 cores; 15/s was the worst (123 ms). Still > 1 check per LiDAR scan (7 Hz).
+1 YOLO thread on the car (decided 4 Dec, README step 5): 2 threads need 2 free cores at once and slowed the control
+loop's timing when the rest of the car keeps ~2 cores busy.
 Laptop tests:
   python3 cam_detect.py --source folder:<pictures>:15 --detector ultralytics:best.pt --seconds 20
 Stats every 5 s: pictures, skipped, detector ms (mean / p95), boxes, picture -> sent latency, CPU.
