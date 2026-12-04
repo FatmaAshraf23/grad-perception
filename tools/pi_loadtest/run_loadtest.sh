@@ -39,7 +39,7 @@ python3 "$L/monitor.py" --out "$OUT/monitor" --period 5 > "$OUT/monitor.log" 2>&
 echo $! > "$OUT/monitor.pid"
 sleep 16                                   # 3 quiet samples first = idle baseline
 if [ "$CAMERA" = 1 ]; then
-    with_ctrlc "$HOME/camenv/bin/python" "$HOME/ros2_ws/src/pi_camera/cam_detect.py" --source picamera2:820x616:30 \
+    with_ctrlc "$HOME/camenv/bin/python" "$HOME/ros2_ws/src/pi_camera/cam_detect.py" --source picamera2:820x616:10 \
         --detector "onnx:$HOME/models/best_320.onnx:320:1" --exposure-us 4000 --gain 4 > "$OUT/cam_detect.log" 2>&1 &
     echo $! > "$OUT/cam.pid"; log "camera + YOLO 320 (1 thread) started"
 else

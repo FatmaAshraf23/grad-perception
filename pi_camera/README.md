@@ -39,8 +39,10 @@ old frames are skipped, never queued.
 4. **Start the bridge in the container:**
    `ros2 run camera_publisher detection_bridge --ros-args -p camera_info_file:=<path>/calibration_1640x1232_pi.yaml`
 5. **Start the camera on the host:**
-   `~/camenv/bin/python ~/ros2_ws/src/pi_camera/cam_detect.py --source picamera2:820x616:30 --detector onnx:$HOME/ros2_ws/src/pi_camera/best_320.onnx:320 --exposure-us 4000 --gain 4`
-   It streams the full sensor view (mode 1640 × 1232, the calibrated framing) shrunk to 820 × 616.
+   `~/camenv/bin/python ~/ros2_ws/src/pi_camera/cam_detect.py --source picamera2:820x616:10 --detector onnx:$HOME/ros2_ws/src/pi_camera/best_320.onnx:320 --exposure-us 4000 --gain 4`
+   It streams the full sensor view (mode 1640 × 1232, the calibrated framing) shrunk to 820 × 616, at **10 pictures/s**
+   (4 Dec: YOLO keeps up with every picture -- boxes 90 ms after the picture, 0.81 core; at 30/s it skips pictures and
+   is slower: 108 ms, 1.1 cores).
 6. **Check:** the bridge's 5-s line (pictures/s, picture → published latency, dropped / lost); `ros2 topic hz /camera/detections`.
 7. **Measure the delay:** the LED test below (or `sensor_fusion latency_probe` with a screen) → `--stamp-offset-ms`
    (or the fusion's `camera_delay_s`).

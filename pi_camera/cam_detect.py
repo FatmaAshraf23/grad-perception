@@ -12,7 +12,10 @@ Newest picture wins: if the detector is slower than the camera, frames it cannot
 never queued -- an old picture's boxes are worth little at 5 m/s.
 
 Usage (on the Pi host; the container's bridge listens on the same port):
-  python3 cam_detect.py --source picamera2:820x616:30 --detector onnx:best_320.onnx:320:2 [--exposure-us 4000 --gain 4]
+  python3 cam_detect.py --source picamera2:820x616:10 --detector onnx:best_320.onnx:320:2 [--exposure-us 4000 --gain 4]
+10 pictures/s on the car (decided 4 Dec): YOLO 320 needs ~77 ms per picture (1 thread), so at 10/s it checks EVERY
+picture -- boxes 90 ms after the picture (p95 91), 0.81 core. At 30/s it skipped 17 pictures/s and was slower and
+less steady (108 ms, p95 122) for 1.1 cores; 15/s was the worst (123 ms). Still > 1 check per LiDAR scan (7 Hz).
 Laptop tests:
   python3 cam_detect.py --source folder:<pictures>:15 --detector ultralytics:best.pt --seconds 20
 Stats every 5 s: pictures, skipped, detector ms (mean / p95), boxes, picture -> sent latency, CPU.
@@ -157,7 +160,7 @@ def run(source, detector, host='127.0.0.1', port=5600, seconds=0.0, stats_every=
 
 def main():
     ap = argparse.ArgumentParser(description='camera + cone detector on the Pi host -> UDP -> ROS detection_bridge')
-    ap.add_argument('--source', default='picamera2:820x616:30',
+    ap.add_argument('--source', default='picamera2:820x616:10',
                     help='picamera2[:WxH[:fps]] | folder:<path>[:fps] | video:<path>')
     ap.add_argument('--detector', default='none', help='none | onnx:<file>[:imgsz[:threads, default 2]] | ultralytics:<file>[:imgsz]')
     ap.add_argument('--conf', type=float, default=0.25)
