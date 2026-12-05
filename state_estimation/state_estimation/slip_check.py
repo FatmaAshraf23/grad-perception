@@ -50,6 +50,20 @@ HOW (SlipCheck)
        learning (stopped is never true), a slip in progress ends ('wheel data lost'), an IMU gap no longer re-syncs
        to the stale wheel speed. The next wheel sample re-syncs the observer to the wheel like a start (sync_tol):
        no decision on it -- job 221 showed a false WHEEL SLIP right after the data came back.
+    8. CRASH HOLD (2026-12-04, option B): crash_hold(t, v) when wheel_stuck.py confirmed a CRASH (the wheel stopped dead
+       -- or, 2026-12-05, dropped faster than braking to a small BOUNCE speed -- AND the IMU felt the hit): the wheel's
+       reading (~0, or the bounce speed) is the truth. For hold_s (0.3 s) every IMU sample sets the observer
+       to the newest wheel speed instead of integrating (so the residual is ~0: no slip decision, no bias learning);
+       a slip in progress ends ('crash'). Why: the observer only
+       reaches 0 by integrating the whole crash pulse -- in the simulator fake_imu smooths it over ~0.1-0.2 s (crash1,
+       job 370: WHEEL SLIP + DEGRADED ~0.25 s, the EKF drove on with the observer, ~3 cm); on the car the MPU-6050 at
+       +-4 g CLIPS a hard hit, the observer keeps part of the old speed and the slip check would drive the estimate on
+       with it for up to max_on (3 s) "through the wall" (offline test model, test_crash_hold_clipped_imu: a 3 m/s hit
+       left 0.34 m/s, slip on 2.96 s, ~1.2 m). After the hold: normal (standing for stop_s -> v = 0 and bias learning
+       from the rest, not from the pulse).
+       NO DECISION for wheel samples stamped inside the hold (2026-12-05): each sample is compared with the observer
+       `lag` later, and during the hold the observer IS the newest wheel speed -- a wheel still changing fast (a 40 ms
+       hit, the bounce) differed from itself 30 ms later by > r0: a false WHEEL SLIP (DEGRADED 0.2 s) inside the hold.
 
 KNOWN LIMITS
     - a wheel error below r0 (0.20 m/s, e.g. 5 % at 4 m/s) is not detected; the pull absorbs it.
@@ -177,6 +191,10 @@ class SlipCheck:
         self.sync_waits = 0                    # stale wheel samples skipped while waiting for a current one
         self.lost = False                      # wheel data lost (wheel_lost, Fix 4): IMU-only until the next sample
         self.lost_n = 0
+        self.hold_until = None                 # crash hold (crash_hold, docstring 8): observer = wheel until then
+        self.held = None                       # (t0, t1) of the last hold: wheel samples in it get no decision
+        self.crash_holds = 0
+        self.held_n = 0                        # wheel samples not decided because of a hold
 
     # --- outputs ---------------------------------------------------------------------------------------
 
@@ -204,6 +222,13 @@ class SlipCheck:
     def imu(self, t, ax):
         """One IMU sample: time [s], forward acceleration in base_link [m/s^2]."""
         t = float(t)
+        if self.hold_until is not None:
+            if t < self.hold_until:                     # crash hold: follow the wheel (~0), integrate nothing
+                self.v = self.vw
+                self.t_imu = t
+                self.hist.append((t, self.v))
+                return
+            self.hold_until = None
         if self.t_imu is not None:
             dt = t - self.t_imu
             # a wheel at 0 WHILE SLIPPING is a locked wheel (hard braking), not a parked car: the car may
@@ -238,6 +263,24 @@ class SlipCheck:
         self.n_on = 0
         if self._on:
             self._set(False, float(t), 'wheel data lost', 0.0)
+
+    def crash_hold(self, t, v=0.0, hold_s=0.3):
+        """A CRASH was confirmed (wheel_stuck.py): the wheel's reading v (~0, or a bounce speed; true m/s) is the truth
+        (docstring 8). For hold_s the observer follows the wheel speed (imu() integrates nothing) and wheel samples get
+        no slip decision; a slip in progress ends."""
+        t, v = float(t), float(v)
+        self.hold_until = t + float(hold_s)
+        self.held = (t, self.hold_until)
+        self.v = self.vw = v
+        self.hist.clear()
+        self.pend.clear()
+        self.n_on = 0
+        self.stop_since = t if abs(v) < self.stop_speed else None
+        self.lost = False                              # the wheel is trusted again (its 0 was just accepted)
+        self.synced = True
+        self.crash_holds += 1
+        if self._on:
+            self._set(False, t, 'crash: the wheel is right', 0.0)
 
     def wheel(self, t, v, gated=False):
         """One wheel sample: time [s], speed in TRUE m/s (k * v_raw). gated=True: a known simulator artifact
@@ -276,7 +319,10 @@ class SlipCheck:
             if self._on:
                 self.on_s += dtw
             self.t_last_w = tw
-            if g or (self.sim_gate is not None and self.sim_gate.gated(tw)):
+            if self.held is not None and self.held[0] - 1e-9 <= tw < self.held[1]:
+                self.n_on = 0                          # crash hold (docstring 8): the wheel is right by definition --
+                self.held_n += 1                       # nothing to decide (a still-changing bounce would look like a slip)
+            elif g or (self.sim_gate is not None and self.sim_gate.gated(tw)):
                 self.n_on = 0                          # simulator artifact: no decision, no correction
                 self.gated_n += 1
             elif not self._on:

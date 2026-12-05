@@ -48,6 +48,19 @@ STUCK WHEEL (2026-11-08, F12, wheel_stuck.py, parameter wheel_stuck_check on ekf
   "parked"). Such a 0 is DROPPED here, before the EKFs and state_estimate: to them it is missing wheel data, so the
   tested F11 path (wheel_gap.py) takes over -- IMU speed, never parked, honest uncertainty, WHEEL_STALE ->
   DEGRADED -> LOST after wheel_lost_s. Back after 3 plausible non-zero samples. false = the old behaviour (TEST ONLY).
+CRASH (2026-12-04, option B, wheel_stuck.py docstring CRASH, parameter wheel_crash_check on ekf_global, default ON):
+  a crash also stops the wheel within one sample -- and then the 0 is TRUE (job 371: STUCK made the state LOST the whole
+  time the car stood at the wall). Every IMU sample's forward acceleration (ekf_global's imu_yaw_deg turn, as the EKFs
+  use it) goes to the stuck check; a drop to ~0 WITH a hard hit felt by the IMU (>= 2 samples >= 1.5 g above the car's
+  own braking, and real speed lost) is a CRASH: the 0 is delivered (the car stands: ZUPTs, mode stays OK) and BOTH EKFs'
+  slip observers are held at the wheel's 0 for 0.3 s (SlipCheck.crash_hold) BEFORE that sample reaches them -- the rest
+  of the pulse or a clipped accelerometer would otherwise leave a false speed (offline test model, test_slip_check: a
+  3 m/s hit clipped at 4 g made the slip check drive the estimate ~1.2 m on). Log 'CRASH: ...'. false = F12 exactly
+  (TEST ONLY). Simulator check: jobs 379+ (crash2 = dead stop, crash1, F12a-e, F11a, C60).
+BOUNCE (2026-12-05, wheel_stuck.py docstring BOUNCE, parameter wheel_crash_bounce on ekf_global, default ON): a crash
+  where the wheel then reads a small speed instead of 0 (the car bounces back / rolls on): a drop faster than braking
+  WITH the same IMU hit -> the slip observers are held at the wheel's OWN reading (true m/s, each EKF's wheel scale) for
+  0.3 s; the reading is delivered either way. Log 'CRASH: bounce ...'. false = the 0-test only (TEST ONLY).
 """
 import sys
 import time
@@ -140,18 +153,55 @@ def main(args=None):
     # missing wheel data and Fix 4's wheel-lost path (wheel_gap.py, F11) takes over.
     glob.declare_parameter('wheel_stuck_check', True)
     glob.declare_parameter('wheel_stuck_v_min', 0.5)     # m/s: a 0 right after more than this = stuck
+    glob.declare_parameter('wheel_crash_check', True)    # CRASH (2026-12-04): a 0 WITH a hard hit felt by the IMU is real
+    glob.declare_parameter('wheel_crash_bounce', True)   # BOUNCE (2026-12-05): a drop faster than braking + that hit
     stuck = None
     if glob.get_parameter('wheel_stuck_check').value:
-        stuck = StuckWheel(v_min=float(glob.get_parameter('wheel_stuck_v_min').value))
+        stuck = StuckWheel(v_min=float(glob.get_parameter('wheel_stuck_v_min').value),
+                           crash=bool(glob.get_parameter('wheel_crash_check').value),
+                           bounce=bool(glob.get_parameter('wheel_crash_bounce').value))
         glob.get_logger().info(
             f'stuck-wheel check ON: a wheel speed of ~0 right after > {stuck.v_min:.1f} m/s (wheel or IMU speed) is a '
             f'dead encoder -> treated as missing wheel data (back after {stuck.k_back} plausible samples)')
+        glob.get_logger().info(
+            (f'crash check ON: such a 0 WITH a hard hit felt by the IMU (>= {stuck.crash_n} samples >= '
+             f'{stuck.crash_a:.0f} m/s^2 above the braking within +-{1000 * stuck.crash_window:.0f} ms, real speed '
+             'lost) is a CRASH: kept (the car stands), slip observers held at 0 for 0.3 s')
+            if stuck.crash_on else 'crash check OFF (wheel_crash_check false): every such 0 is STUCK (TEST ONLY)')
+        if stuck.crash_on:
+            glob.get_logger().info(
+                (f'bounce check ON: a wheel drop faster than braking (> {stuck.a_max:.0f} m/s^2 x dt + '
+                 f'{stuck.dv_tol:.1f} m/s, from > {stuck.v_min:.1f} m/s) WITH such a hit is a crash too: the '
+                 'reading is kept, slip observers held at it for 0.3 s')
+                if stuck.bounce_on
+                else 'bounce check OFF (wheel_crash_bounce false): only a drop to ~0 is tested (TEST ONLY)')
     else:
         glob.get_logger().info('stuck-wheel check OFF (wheel_stuck_check false): a stuck 0 reaches the EKF (TEST ONLY)')
 
     def imu_speed():
         sl = glob.slip
         return sl.observer_speed if sl is not None and sl.synced and not sl.lost else None
+
+    def on_crash(ev, msg):
+        """CRASH / BOUNCE (docstring): both EKFs' slip observers are held at the wheel's own reading (true m/s, as
+        meas_cb feeds them) BEFORE this sample reaches them; then the log line."""
+        t_w = stamp_s(msg)
+        for n in (local, glob):
+            if n.slip is not None:
+                n.slip.crash_hold(t_w, float(n.ekf.x[4]) * msg.drive.speed)
+        log = glob.get_logger()
+        if ev[6] is None or abs(ev[6]) < stuck.v_zero:
+            log.warn(f'CRASH: the wheel dropped to {msg.drive.speed:.2f} m/s from {ev[2]:+.2f} m/s and the IMU felt the '
+                     f'hit (peak {ev[3]:.0f} m/s^2 above the braking, {ev[4]:.2f} m/s lost'
+                     + (f'; {ev[5]} zero sample(s) dropped before the IMU confirmed it' if ev[5] else '')
+                     + ') -- a REAL stop, not a dead encoder: the 0 is kept, the slip observers follow the wheel 0.3 s')
+        else:
+            late = t_w - ev[1]
+            log.warn(f'CRASH: bounce -- the wheel dropped from {ev[2]:+.2f} to {ev[6]:+.2f} m/s in one sample (faster '
+                     f'than braking) and the IMU felt the hit (peak {ev[3]:.0f} m/s^2 above the braking, {ev[4]:.2f} m/s '
+                     'lost' + (f'; confirmed {1000 * late:.0f} ms after the drop' if late > 1e-3 else '')
+                     + f') -- the reading is kept (now {msg.drive.speed:+.2f} m/s), the slip observers follow the '
+                     'wheel 0.3 s')
 
     def wheel_now(msg):
         if stuck is not None:
@@ -163,6 +213,13 @@ def main(args=None):
                         + (f'{ev[2]:.2f} m/s' if ev[2] is not None else 'no good sample')
                         + (f' (IMU speed {ev[3]:.2f} m/s)' if ev[3] is not None else '')
                         + ' -- a dead encoder, not a stop: its samples are DROPPED (= missing wheel data)')
+                elif ev[0] == 'crash':
+                    on_crash(ev, msg)
+                elif ev[0] == 'drop':
+                    glob.get_logger().info(
+                        f'bounce test: the wheel dropped from {ev[2]:+.2f} to {ev[3]:+.2f} m/s in one sample, but no '
+                        f'hit within {1000 * stuck.crash_window:.0f} ms (IMU peak {ev[4]:.0f} m/s^2 above the braking, '
+                        f'{ev[5]:.2f} m/s lost) -- not a crash, nothing changed')
                 else:
                     glob.get_logger().info(f'wheel back after {ev[2]:.2f} s stuck ({ev[3]} samples dropped): '
                                            f'{msg.drive.speed:.2f} m/s')
@@ -181,6 +238,9 @@ def main(args=None):
                 glob.get_logger().warn(f'TEST: estimator lag {lag:.1f} ms extra work per IMU message')
             if lag > 0.0:
                 time.sleep(lag / 1000.0)
+        if stuck is not None:                    # crash test: the IMU's forward acceleration, BEFORE the wheel samples
+            a = msg.linear_acceleration          # this IMU message releases (they may be the first zero)
+            stuck.imu(stamp_s(msg), glob.imu_c * a.x - glob.imu_s * a.y)
         if order is not None:                    # waiting wheel messages up to this IMU stamp go FIRST
             for w in order.imu(stamp_s(msg), time.monotonic()):
                 wheel_now(w)

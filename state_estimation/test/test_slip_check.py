@@ -464,6 +464,216 @@ def test_no_bias_learning_while_lost():
     assert abs(sc2.bias - b1) < 1e-12, (b1, sc2.bias)
 
 
+# ---------------------------------------------------------------- CRASH HOLD (docstring 8, 2026-12-04)
+def drive_crash(T=3.0, t_hit=1.5, v0=1.2, clip=None, hold=True, hold_s=0.3, bias=0.08, seed=11, slip_at=None):
+    """Accelerate at 3 m/s^2 from 0.3 s to v0, cruise, then the car STOPS DEAD at t_hit (a crash). The IMU is the same
+    model as drive() (40 ms smoothing, 100 Hz, bias + noise), optionally CLIPPED at +-clip (the MPU-6050 at +-4 g:
+    39.2 m/s^2). Wheel 50 Hz, 10 ms late: exactly 0 after the stop. hold=True: crash_hold at the first zero wheel
+    sample, before it is fed (what state_pipeline does when wheel_stuck confirms the crash). slip_at = (t0, factor):
+    a wheel fault from t0 so that a slip episode is running when the crash comes.
+    -> (sc, rows (t, on, v_obs, v_true, v_wheel), t_first_zero)"""
+    rnd = random.Random(seed)
+    prof = lambda t: 0.0 if t < 0.3 or t >= t_hit else min(v0, 3.0 * (t - 0.3))   # noqa: E731
+    sc = SlipCheck()
+    a_lp, v_prev, rows, t_zero = 0.0, 0.0, [], None
+    h = 0.001
+    for i in range(1, int(round(T / h)) + 1):
+        t = i * h
+        v = prof(t)
+        a_lp += h / 0.040 * ((v - v_prev) / h - a_lp)
+        v_prev = v
+        if i % 10 == 0:
+            a_meas = a_lp + bias + rnd.gauss(0.0, 0.05)
+            if clip is not None:
+                a_meas = max(-clip, min(clip, a_meas))
+            sc.imu(t, a_meas)
+        if i % 20 == 5:
+            vt = prof(t - 0.010)
+            f = slip_at[1] if slip_at and slip_at[0] <= t < t_hit else 1.0
+            vw = vt * f + (rnd.gauss(0.0, 0.03) if abs(vt) > 1e-3 else 0.0)
+            if t >= t_hit and vw == 0.0 and t_zero is None:
+                t_zero = t
+                if hold:
+                    sc.crash_hold(t, 0.0, hold_s)
+            sc.wheel(t, vw)
+            rows.append((t, sc.on, sc.observer_speed, vt, vw))
+    return sc, rows, t_zero
+
+
+def test_crash_without_hold_false_slip():
+    """The problem (simulator crash1, job 370): the wheel is 0 at once, the observer needs the whole smoothed pulse ->
+    a false WHEEL SLIP right after a crash."""
+    sc, rows, tz = drive_crash(hold=False)
+    assert sc.episodes >= 1, f'{sc.episodes} slip episodes (expected the false one)'
+
+
+def test_crash_hold_no_slip_observer_zero():
+    sc, rows, tz = drive_crash(hold=True)
+    assert sc.episodes == 0, f'{sc.episodes} slip episodes with the hold'
+    during = [r for r in rows if tz <= r[0] < tz + 0.3]
+    assert during and all(r[2] == 0.0 for r in during), 'observer not held at 0 during the hold'
+    later = [r for r in rows if r[0] >= tz + 1.0]
+    assert all(abs(r[2]) < 0.02 for r in later), f'observer {max(abs(r[2]) for r in later):.3f} m/s 1 s after the crash'
+    assert sc.crash_holds == 1
+
+
+def test_crash_hold_clipped_imu():
+    """A 3 m/s hit with the accelerometer clipped at +-4 g: without the hold the observer keeps part of the old
+    speed and the slip check drives on with it for a long time; with the hold nothing of that."""
+    sc0, rows0, tz = drive_crash(v0=3.0, clip=39.2, hold=False, T=4.5)
+    resid = max(abs(r[2]) for r in rows0 if tz + 0.3 <= r[0] < tz + 0.5)
+    on_s = sum(0.02 for r in rows0 if r[1] and r[0] >= tz)
+    assert resid > 0.2 and on_s >= 1.0, f'without the hold: residual {resid:.2f} m/s, slip on {on_s:.2f} s'
+    sc1, rows1, tz1 = drive_crash(v0=3.0, clip=39.2, hold=True, T=4.5)
+    assert sc1.episodes == 0, f'{sc1.episodes} slip episodes with the hold'
+    after = [r for r in rows1 if r[0] >= tz1]
+    assert max(abs(r[2]) for r in after) < 0.02, f'observer up to {max(abs(r[2]) for r in after):.3f} m/s after the crash'
+
+
+def test_crash_hold_bias_not_from_the_pulse():
+    """After the hold the car stands: the bias is learned from the rest (true 0.08), not from the crash pulse."""
+    sc, rows, tz = drive_crash(hold=True, T=4.0)
+    assert abs(sc.bias - 0.08) < 0.02, f'bias {sc.bias:.3f} (true 0.08)'
+
+
+def test_crash_hold_ends_a_running_slip():
+    sc, rows, tz = drive_crash(hold=True, slip_at=(1.0, 1.3))
+    ev = list(sc.events)
+    assert any(on for _, on, _, _ in ev), 'the wheel fault never started a slip episode (test setup)'
+    assert not sc.on and ev[-1][1] is False and 'crash' in ev[-1][2], f'last event {ev[-1]}'
+
+
+# ---------------------------------------------------------------- BOUNCE, wired as state_pipeline wires it (2026-12-05)
+try:
+    from state_estimation.wheel_stuck import StuckWheel
+except ImportError:                                  # run from the source tree without ROS
+    from wheel_stuck import StuckWheel
+
+
+def pipeline_crash(prof, T=3.0, clip=39.2, imu_tau=0.005, bounce=True, wheel=None, bias=0.08, seed=12):
+    """StuckWheel + SlipCheck connected like state_pipeline: every IMU sample to StuckWheel.imu and SlipCheck.imu;
+    every wheel sample to StuckWheel.check (v_imu = the observer speed), a 'crash' event -> crash_hold at the wheel's
+    reading BEFORE the sample reaches SlipCheck.wheel, a dropped sample never reaches it. prof(t) = the true speed
+    (1 ms steps); the IMU = its derivative through imu_tau smoothing (5 ms ~ the MPU-6050's DLPF 42 Hz; 40 ms ~ fake_imu)
+    + bias + noise, clipped at +-clip; wheel 50 Hz, 10 ms late: wheel(t) if given, else the true speed + noise (exactly
+    0 standing). The speed the EKF moves with: the observer while the slip check is on or the wheel sample was dropped
+    (missing wheel data -> IMU speed), else the wheel. -> (rows (t, v_true, v_used, slip_on, dropped), sw, sc, dist_err)"""
+    rnd = random.Random(seed)
+    sw, sc = StuckWheel(bounce=bounce), SlipCheck()
+    a_lp, v_prev, rows = 0.0, prof(0.0), []
+    v_wheel, dropped, x_true, x_est = prof(0.0), False, 0.0, 0.0
+    h = 0.001
+    for i in range(1, int(round(T / h)) + 1):
+        t = i * h
+        v = prof(t)
+        a_lp += h / imu_tau * ((v - v_prev) / h - a_lp)
+        v_prev = v
+        if i % 10 == 0:
+            a_meas = max(-clip, min(clip, a_lp + bias + rnd.gauss(0.0, 0.05)))
+            sw.imu(t, a_meas)                        # on_imu: the stuck/crash test first, then the EKFs
+            sc.imu(t, a_meas)
+        if i % 20 == 5:
+            vt = prof(t - 0.010)
+            vw = wheel(t) if wheel is not None else vt + (rnd.gauss(0.0, 0.03) if abs(vt) > 1e-3 else 0.0)
+            dropped = sw.check(t, vw, sc.observer_speed if sc.synced and not sc.lost else None)
+            for ev in sw.pop_events():
+                if ev[0] == 'crash':
+                    sc.crash_hold(t, vw)             # true m/s here (no wheel scale error in this model)
+            if not dropped:
+                sc.wheel(t, vw)
+                v_wheel = vw
+        v_used = sc.observer_speed if (sc.on or dropped) else v_wheel
+        x_true += v * h
+        x_est += v_used * h
+        if i % 10 == 0:
+            rows.append((t, v, v_used, sc.on, dropped))
+    return rows, sw, sc, x_est - x_true
+
+
+def wall_hit(v0, t_hit, v_after, settle=0.3, t_hit_s=0.02, accel=3.0, t_go=0.3):
+    """stand, accelerate at `accel` from t_go up to v0 (cruise), then a hit at t_hit: from the speed it has then to
+    v_after within t_hit_s (20 ms), then a bounce v_after < ~0.5 decays linearly to exactly 0 within `settle`;
+    settle=None: rolls on at v_after"""
+    before = lambda t: 0.0 if t < t_go else min(v0, accel * (t - t_go))   # noqa: E731
+    v_hit = before(t_hit)
+
+    def prof(t):
+        if t < t_hit:
+            return before(t)
+        if t < t_hit + t_hit_s:
+            return v_hit + (v_after - v_hit) * (t - t_hit) / t_hit_s
+        if settle is None:
+            return v_after
+        return v_after * max(0.0, 1.0 - (t - t_hit - t_hit_s) / settle) if settle > 0.0 else 0.0
+    return prof
+
+
+def test_bounce_real_car_through_the_wall():
+    """THE CASE (car model, MPU-6050 at +-4 g): a 3 m/s hit, the car bounces back at -0.4 m/s and stops 0.3 s later.
+    Without the bounce test the observer keeps ~2 m/s (clipped), the slip check takes over and the estimate drives on
+    "through the wall"; when the wheel reaches 0 the 0-test sees no hit any more -> STUCK. With it: nothing of that."""
+    prof = wall_hit(3.0, 1.5, -0.4)
+    rows0, sw0, sc0, err0 = pipeline_crash(prof, T=4.5, bounce=False)
+    assert sc0.episodes >= 1 and err0 > 0.5, f'without: {sc0.episodes} slip episodes, {err0:+.2f} m'
+    rows1, sw1, sc1, err1 = pipeline_crash(prof, T=4.5, bounce=True)
+    assert sw1.crashes == 1 and sc1.crash_holds == 1, f'{sw1.crashes} crashes, {sc1.crash_holds} holds'
+    assert sc1.episodes == 0 and sw1.dropped_total == 0, f'{sc1.episodes} slip episodes, {sw1.dropped_total} dropped'
+    assert abs(err1) < 0.05, f'distance error {err1:+.3f} m with the bounce test (without: {err0:+.2f} m)'
+    rest = [r for r in rows1 if r[0] >= 2.5]
+    assert max(abs(r[2]) for r in rest) < 0.02, 'not standing after the bounce'
+
+
+def test_bounce_glancing_hit():
+    """A glancing hit (3 -> 1.5 m/s, the car rolls on): clipped, the observer would keep ~0.7 m/s too much."""
+    prof = wall_hit(3.0, 1.5, 1.5, settle=None)
+    rows0, sw0, sc0, err0 = pipeline_crash(prof, T=3.5, bounce=False)
+    rows1, sw1, sc1, err1 = pipeline_crash(prof, T=3.5, bounce=True)
+    assert sc0.episodes >= 1 and err0 > 0.3, f'without: {sc0.episodes} slip episodes, {err0:+.2f} m'
+    assert sw1.crashes == 1 and sc1.episodes == 0 and abs(err1) < 0.05, \
+        f'with: {sw1.crashes} crashes, {sc1.episodes} slip episodes, {err1:+.3f} m (without {err0:+.2f} m)'
+
+
+def test_bounce_simulator_crash1():
+    """The simulator's crash shape (fake_imu ~40 ms, no clipping, stop dead at 1.2 m/s, the v3 wheel reads +0.18 then
+    creeps): recognised and held, no slip. (This model gives no false slip without it either; jobs 370/384 in the
+    simulator itself had one of ~0.2 s -- the simulator run is the before/after check.)"""
+    prof = wall_hit(1.2, 1.5, 0.0, settle=0.0, t_hit_s=0.001)
+    whl = lambda t: prof(t - 0.01) if t < 1.51 else max(0.03, 0.18 - 0.75 * (t - 1.51))   # noqa: E731
+    rows1, sw1, sc1, err1 = pipeline_crash(prof, T=2.5, clip=1e9, imu_tau=0.04, bounce=True, wheel=whl)
+    assert sw1.crashes == 1 and sc1.crash_holds == 1 and sc1.episodes == 0, \
+        f'{sw1.crashes} crashes, {sc1.crash_holds} holds, {sc1.episodes} slip episodes'
+
+
+def test_crash_hold_no_decision_inside_the_hold():
+    """A 40 ms hit at 3 m/s: the drop is caught on its FIRST sample (1.74 m/s, the hit still going on), so the wheel
+    keeps changing inside the hold. Each sample is compared with the observer `lag` later = the NEWER wheel speed:
+    before 5 Dec that was a false WHEEL SLIP (2.045-2.245 s) inside the hold. Now no decision there."""
+    prof = wall_hit(3.0, 2.0, -0.4, t_hit_s=0.04)
+    rows, sw, sc, err = pipeline_crash(prof, T=3.5, bounce=True)
+    assert sw.crashes == 1 and sc.episodes == 0, f'{sw.crashes} crashes, {sc.episodes} slip episodes'
+    assert sc.held_n >= 10, f'only {sc.held_n} wheel samples skipped in the 0.3 s hold'
+
+
+def test_crash_full_throttle():
+    """A crash while still accelerating at 9.5 m/s^2 (the car's maximum), 2 m/s, 20 ms hit, IMU filter 5 ms, clipped:
+    before 5 Dec the acceleration in the 0.1 s before the hit cancelled most of the clipped hit's speed loss -> no
+    crash -> slip, then STUCK, metres "through the wall". Now a crash, nothing dropped."""
+    prof = wall_hit(9.0, 1.3 + 2.0 / 9.5, -0.4, accel=9.5, t_go=1.3)
+    rows, sw, sc, err = pipeline_crash(prof, T=4.0, bounce=True)
+    assert sw.crashes == 1 and sw.dropped_total == 0 and sc.episodes == 0 and abs(err) < 0.05, \
+        f'{sw.crashes} crashes, {sw.dropped_total} dropped, {sc.episodes} slip episodes, {err:+.3f} m'
+
+
+def test_bounce_dead_encoder_unchanged():
+    """A dead encoder at 3 m/s (reads exactly 0, the car drives on, no hit): STUCK exactly as before -- the bounce
+    test never sees it (a drop to 0 is the 0-test's)."""
+    prof = lambda t: 0.0 if t < 0.3 else min(3.0, 3.0 * (t - 0.3))   # noqa: E731
+    whl = lambda t: prof(t - 0.01) if t < 2.0 else 0.0               # noqa: E731
+    for b in (False, True):
+        rows, sw, sc, err = pipeline_crash(prof, T=3.0, bounce=b, wheel=whl)
+        assert sw.stuck and sw.crashes == 0 and sw.drops == 0, f'bounce={b}: stuck {sw.stuck}, crashes {sw.crashes}'
+
+
 if __name__ == '__main__':
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_') and callable(f)]
     fails = 0
