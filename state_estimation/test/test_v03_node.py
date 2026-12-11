@@ -78,8 +78,8 @@ def main():
     node.fix_cb(Float64(data=1.0))
     m = step()
     check('first fix, small sigma: OK, no v0.3 flags', m.mode == SE.MODE_OK and not m.flags & (MM | LAG), m)
-    check("schema 'apex-state-estimate/1.1', valid_for_ms 50",
-          m.schema_version == 'apex-state-estimate/1.1' and m.valid_for_ms == 50)
+    check("schema 'apex-state-estimate/1.2' (1.1 + event bits, 2026-12-09), valid_for_ms 50",
+          m.schema_version == 'apex-state-estimate/1.2' and m.valid_for_ms == 50)
     node.map_check_cb(map_check(True))
     m = step()
     check('map-check alarm -> DEGRADED + FLAG_MAP_MISMATCH', m.mode == SE.MODE_DEGRADED and m.flags & MM, m)

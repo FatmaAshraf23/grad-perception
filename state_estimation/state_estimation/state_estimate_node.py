@@ -100,6 +100,18 @@ HEALTH CHECKS NEW IN CONTRACT v0.3 (2026-10-24; offline evidence: control_data/v
         until measured on the Pi.
     schema_version 'apex-state-estimate/1.1': same fields, two new flag bits (minor version).
 
+EVENT BITS (2026-12-09, planning's safety-supervisor request; schema 'apex-state-estimate/1.2', minor version: same
+fields, three new flag bits). The supervisor detects nothing itself: any of these bits -> SAFE_STOP (it brakes, the car
+stays stopped until a person rearms it). An event bit is held 1 for >= event_hold_s (0.5 s) of message stamps from the
+first message after the event (event_flags.HeldEvent), so a 50 Hz supervisor cannot miss it. Event bits NEVER change
+mode (mode = localization quality; a car standing at the wall after a crash is still well localized).
+    FLAG_CRASH (4096, bit 12): the estimator's crash decision (wheel_stuck.py CRASH / BOUNCE: the wheel stops or drops
+        faster than braking allows AND the IMU felt a hit >= 15 m/s^2 above the braking with real speed lost) -- the
+        same moment as the 'CRASH: ...' / 'CRASH: bounce ...' log lines. Delivered by state_pipeline (on_crash ->
+        crash_cb, stamped with the wheel sample that confirmed it). Separate nodes (own_inputs=True) have no crash
+        test, so the bit is only set in the merged pipeline (the default). use_crash_flag false = never set.
+    FLAG_SPIN (8192, bit 13), FLAG_STALL (16384, bit 14): defined, NOT set yet (steps B and C).
+
 MERGED PIPELINE (2026-10-03): state_pipeline.py runs this node in the same process
 as both EKFs (own_inputs=False) and calls odom_cb / wheel_cb / imu_cb / fix_cb
 directly -- one IMU and one wheel subscription for all three nodes.
@@ -125,9 +137,10 @@ from rclpy.time import Time
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float64, Float64MultiArray
 
+from state_estimation.event_flags import HeldEvent
 from state_estimation.health import LagMonitor
 
-SCHEMA = 'apex-state-estimate/1.1'           # contract v0.3: two new flag bits (minor version)
+SCHEMA = 'apex-state-estimate/1.2'           # 1.1 = contract v0.3; 1.2 (2026-12-09) = + event bits 12-14 (minor version)
 
 
 def yaw_from_quat(q):
@@ -174,6 +187,9 @@ class StateEstimateNode(Node):
         d('use_imu_gap', True)                 # IMU dropout state from ekf_global -> FLAG_IMU_STALE, DEGRADED / LOST (Fix 2)
         d('imu_gap_topic', '/ekf/imu_gap')     # separate nodes only (state_pipeline calls imu_gap_cb)
         d('imu_gap_lost_s', 0.05)              # s without a trusted gyro -> LOST (control, provisional)
+        # event bits for the safety supervisor (docstring EVENT BITS)
+        d('use_crash_flag', True)              # FLAG_CRASH from state_pipeline's crash decision
+        d('event_hold_s', 0.5)                 # each event bit stays 1 this long (supervisor: >= 0.5 s); read at start-up
         d('slip_topic', '/ekf/slip')           # separate nodes only (state_pipeline calls slip_cb)
         d('lag_on_ms', 25.0)                   # ON: estimate older than this when published ...
         d('lag_k', 2)                          #     ... in this many messages in a row
@@ -225,7 +241,8 @@ class StateEstimateNode(Node):
         self.imu_gap_len = 0.0                 # s since its last trusted gyro sample
         self.gap_need_fix = False              # after a dropout: OK only after a fresh accepted AMCL fix ...
         self.gap_moved = False                 # ... if the car moved during the dropout / recovery
-        self.flag_msgs = {'map': 0, 'lag': 0, 'slip': 0, 'gap': 0, 'wheel': 0}  # msgs with the flag since the last report
+        self.flag_msgs = {'map': 0, 'lag': 0, 'slip': 0, 'gap': 0, 'wheel': 0, 'crash': 0}  # msgs with the flag since the last report
+        self.crash_ev = HeldEvent(p('event_hold_s'))   # FLAG_CRASH (docstring EVENT BITS)
 
         self.pub = self.create_publisher(SE, '/state_estimate', 10)
         if own_inputs:
@@ -280,6 +297,13 @@ class StateEstimateNode(Node):
 
     def reset_cb(self, _msg):
         self.reset_pending = True
+
+    def crash_cb(self, t_s):
+        """state_pipeline's crash decision (CRASH or BOUNCE) at sensor time t_s -> FLAG_CRASH held (docstring EVENT BITS)."""
+        self.crash_ev.trigger(t_s)
+        if self.get_parameter('use_crash_flag').value:
+            self.get_logger().warn(f'FLAG_CRASH set (crash #{self.crash_ev.count} at t = {t_s:.3f} s), held '
+                                   f'{self.crash_ev.hold_s:.1f} s from the next message')
 
     # --- main: one StateEstimate per EKF message -----------------------------------
     def odom_cb(self, odom):
@@ -390,6 +414,11 @@ class StateEstimateNode(Node):
         if gap:
             flags |= SE.FLAG_IMU_STALE
             self.flag_msgs['gap'] += 1
+        # event bits (docstring EVENT BITS): held >= event_hold_s, never part of the mode decision below
+        crash_on = self.crash_ev.active(t_valid.nanoseconds * 1e-9)    # called every message: it runs the hold
+        if crash_on and bool(p('use_crash_flag')):
+            flags |= SE.FLAG_CRASH
+            self.flag_msgs['crash'] += 1
 
         # mode
         if self.mode == SE.MODE_INIT and (self.last_fix_t is None or std_xy > p('std_ok_m')):
@@ -470,11 +499,12 @@ class StateEstimateNode(Node):
             f"MAP MISMATCH msgs {self.flag_msgs['map']}, LAG msgs {self.flag_msgs['lag']}, "
             f"WHEEL SLIP msgs {self.flag_msgs['slip']}{'' if self.get_parameter('use_slip_check').value else ' (ignored)'}, "
             f"IMU DROPOUT msgs {self.flag_msgs['gap']}, NO WHEEL DATA msgs {self.flag_msgs['wheel']}"
-            f"{'' if self.get_parameter('use_wheel_stale').value else ' (ignored)'} "
-            f'(lag episodes so far {self.lag_mon.episodes})'
+            f"{'' if self.get_parameter('use_wheel_stale').value else ' (ignored)'}, "
+            f"CRASH msgs {self.flag_msgs['crash']}{'' if self.get_parameter('use_crash_flag').value else ' (off)'} "
+            f'(lag episodes so far {self.lag_mon.episodes}, crashes so far {self.crash_ev.count})'
             + (f' | clock steps so far: {self.clock_steps}' if self.clock_steps else ''))
         self.lat_us, self.proc_us, self.mode_count = [], [], [0, 0, 0, 0]
-        self.map_checks, self.flag_msgs = 0, {'map': 0, 'lag': 0, 'slip': 0, 'gap': 0, 'wheel': 0}
+        self.map_checks, self.flag_msgs = 0, {'map': 0, 'lag': 0, 'slip': 0, 'gap': 0, 'wheel': 0, 'crash': 0}
 
 
 def main():

@@ -61,6 +61,9 @@ BOUNCE (2026-12-05, wheel_stuck.py docstring BOUNCE, parameter wheel_crash_bounc
   where the wheel then reads a small speed instead of 0 (the car bounces back / rolls on): a drop faster than braking
   WITH the same IMU hit -> the slip observers are held at the wheel's OWN reading (true m/s, each EKF's wheel scale) for
   0.3 s; the reading is delivered either way. Log 'CRASH: bounce ...'. false = the 0-test only (TEST ONLY).
+FLAG_CRASH (2026-12-09, planning's safety supervisor): every CRASH / BOUNCE decision also goes to state_estimate.crash_cb
+  (stamped with the wheel sample that confirmed it) -> bit 12 of /state_estimate flags, held >= 0.5 s
+  (state_estimate_node docstring EVENT BITS). The mode is not changed by it.
 """
 import sys
 import time
@@ -106,7 +109,7 @@ def main(args=None):
     local = EkfNode('ekf_local', own_inputs=False)
     glob = EkfNode('ekf_global', own_inputs=False)
     nodes = [local, glob]
-    se_imu = se_wheel = None
+    se_imu = se_wheel = se_crash = None
     if with_se:
         se = StateEstimateNode(own_inputs=False)
         nodes.append(se)
@@ -117,6 +120,7 @@ def main(args=None):
         glob.gap_hooks.append(guarded(se, se.imu_gap_cb, 'state_estimate.imu_gap_cb'))  # Fix 2, 2026-10-27
         se_imu = guarded(se, se.imu_cb, 'state_estimate.imu_cb')
         se_wheel = guarded(se, se.wheel_cb, 'state_estimate.wheel_cb')
+        se_crash = guarded(se, se.crash_cb, 'state_estimate.crash_cb')  # FLAG_CRASH, 2026-12-09
 
     # TEST ONLY (2026-10-20, fault scenarios for control): extra work per IMU message = a busy CPU
     # (job 167 r60: the laptop was overloaded and this process fell 0.34 s behind). Runtime:
@@ -202,6 +206,8 @@ def main(args=None):
                      'lost' + (f'; confirmed {1000 * late:.0f} ms after the drop' if late > 1e-3 else '')
                      + f') -- the reading is kept (now {msg.drive.speed:+.2f} m/s), the slip observers follow the '
                      'wheel 0.3 s')
+        if se_crash:                             # the supervisor's FLAG_CRASH (2026-12-09), same moment as the log line
+            se_crash(t_w)
 
     def wheel_now(msg):
         if stuck is not None:

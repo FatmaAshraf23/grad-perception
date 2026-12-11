@@ -9,7 +9,7 @@
 
 std_msgs/Header header
 
-string schema_version          # "apex-state-estimate/1.1" (v0.3); reject unknown MAJOR versions
+string schema_version          # "apex-state-estimate/1.2" (1.1 = v0.3; 1.2 = + event bits 12-14); reject unknown MAJOR versions
 uint32 sequence_id             # +1 per message; gaps reveal drops
 uint64 stamp_us                # time the state is valid [us] (same clock as header.stamp)
 uint64 publish_us              # send time [us]; publish_us - stamp_us = estimator latency
@@ -65,6 +65,11 @@ uint16 FLAG_PROJECTION_RESEEDED = 256  # bit 8: Frenet projection used a global 
 uint16 FLAG_NEAR_SINGULAR = 512      # bit 9: 1 - kappa * e_y < 0.3
 uint16 FLAG_MAP_MISMATCH = 1024      # bit 10 (v0.3): the LiDAR scan says the pose is wrong (map check, hysteresis) -> DEGRADED
 uint16 FLAG_ESTIMATOR_LAG = 2048     # bit 11 (v0.3): published > 25 ms after the stamp, 2 in a row (off: < 10 ms for 1 s) -> DEGRADED
+# EVENT bits (schema 1.2, supervisor request 2026-12-09): 1 for >= 0.5 s after the event; they never change mode
+uint16 FLAG_CRASH = 4096             # bit 12: hard hit detected (wheel speed lost + IMU hit)
+uint16 FLAG_SPIN = 8192              # bit 13: yaw rate much larger than the steering explains
+uint16 FLAG_STALL = 16384            # bit 14: commanded to drive, wheels stay at 0
+# bit 15 (32768): free
 uint16 flags
 
 uint16 valid_for_ms            # control may use this state until stamp + valid_for_ms (50 ms since v0.3, provisional)
