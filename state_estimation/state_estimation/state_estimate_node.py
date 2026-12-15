@@ -110,7 +110,25 @@ mode (mode = localization quality; a car standing at the wall after a crash is s
         same moment as the 'CRASH: ...' / 'CRASH: bounce ...' log lines. Delivered by state_pipeline (on_crash ->
         crash_cb, stamped with the wheel sample that confirmed it). Separate nodes (own_inputs=True) have no crash
         test, so the bit is only set in the merged pipeline (the default). use_crash_flag false = never set.
-    FLAG_SPIN (8192, bit 13), FLAG_STALL (16384, bit 14): defined, NOT set yet (steps B and C).
+    FLAG_SPIN (8192, bit 13, 2026-12-14): the car rotates faster than its steering explains (spin_check.SpinCheck).
+        r_kin = vx tan(steering) / L is the yaw rate of a car that does not slide. The yaw rates the steering of the
+        last spin_window_s (0.3 s) explains form the band [min(0, all those r_kin), max(0, all those r_kin)] (the
+        car follows a steering change late, so a corner exit is not a spin). SPIN = the yaw rate lies more than
+        spin_r_thr (1.0 rad/s) outside that band in every message for spin_t_s (0.1 s). One-sided: understeer (r
+        between 0 and r_kin, a fast corner) is never a spin; turning MORE than asked or AGAINST the steering is.
+        L = spin_wheelbase_m, 0 = lf + lr (sim 0.33; must be 0.257 on the TT-02). The bit stays 1 while the car
+        spins and >= event_hold_s after. No decision during an IMU dropout (the yaw rate is not measured then).
+        STEERING AT THE STATE'S STAMP (2026-12-15): each yaw rate is compared with the steering valid at the state's
+        own stamp (spin_check.SteerHistory: the newest /vehicle/measured sample stamped at or before it), not the
+        newest steering received; if that sample is older than spin_steer_max_age_s (0.1 s) there is no decision
+        (wheel data lost). Job 400 replayed the check on 464 recorded runs: all 30 false SPINs were wheel-fault
+        runs -- the steering froze at ~0 during a wheel-data dropout while the car drove a corner (F11, 15 runs),
+        or old code that set vx = 0 for a stuck wheel (F12d before the Nov-8 fix, 2 runs). The report counts the
+        messages without a decision; it warns if wheel data arrives but its stamps never fit (bridge clock).
+        Standing still: any yaw rate > spin_r_thr is a spin (also a car turned by hand). use_spin_flag false =
+        the bit is never set (the check still runs, logs and reports its largest excess).
+    FLAG_STALL (16384, bit 14): defined, NOT set. STALL compares the command with the motion, so (14 Dec) it is
+        proposed to live in the supervisor, which owns the command, using vx_mps of this message.
 
 MERGED PIPELINE (2026-10-03): state_pipeline.py runs this node in the same process
 as both EKFs (own_inputs=False) and calls odom_cb / wheel_cb / imu_cb / fix_cb
@@ -139,6 +157,7 @@ from std_msgs.msg import Float64, Float64MultiArray
 
 from state_estimation.event_flags import HeldEvent
 from state_estimation.health import LagMonitor
+from state_estimation.spin_check import SpinCheck, SteerHistory
 
 SCHEMA = 'apex-state-estimate/1.2'           # 1.1 = contract v0.3; 1.2 (2026-12-09) = + event bits 12-14 (minor version)
 
@@ -190,6 +209,12 @@ class StateEstimateNode(Node):
         # event bits for the safety supervisor (docstring EVENT BITS)
         d('use_crash_flag', True)              # FLAG_CRASH from state_pipeline's crash decision
         d('event_hold_s', 0.5)                 # each event bit stays 1 this long (supervisor: >= 0.5 s); read at start-up
+        d('use_spin_flag', True)               # FLAG_SPIN from spin_check.SpinCheck (the check always runs)
+        d('spin_r_thr', 1.0)                   # rad/s the yaw rate may lie outside what the steering explains ...
+        d('spin_t_s', 0.1)                     # ... in every message for this long = a spin; read at start-up
+        d('spin_window_s', 0.3)                # the steering of the last ... s explains the yaw rate (servo + car lag)
+        d('spin_wheelbase_m', 0.0)             # L in r_kin = vx tan(steering) / L; 0 = lf + lr (TT-02: 0.257)
+        d('spin_steer_max_age_s', 0.1)         # no SPIN decision if the steering valid at a state's stamp is older
         d('slip_topic', '/ekf/slip')           # separate nodes only (state_pipeline calls slip_cb)
         d('lag_on_ms', 25.0)                   # ON: estimate older than this when published ...
         d('lag_k', 2)                          #     ... in this many messages in a row
@@ -241,8 +266,20 @@ class StateEstimateNode(Node):
         self.imu_gap_len = 0.0                 # s since its last trusted gyro sample
         self.gap_need_fix = False              # after a dropout: OK only after a fresh accepted AMCL fix ...
         self.gap_moved = False                 # ... if the car moved during the dropout / recovery
-        self.flag_msgs = {'map': 0, 'lag': 0, 'slip': 0, 'gap': 0, 'wheel': 0, 'crash': 0}  # msgs with the flag since the last report
+        # messages with each flag since the last report
+        self.flag_msgs = {'map': 0, 'lag': 0, 'slip': 0, 'gap': 0, 'wheel': 0, 'crash': 0, 'spin': 0}
         self.crash_ev = HeldEvent(p('event_hold_s'))   # FLAG_CRASH (docstring EVENT BITS)
+        wb = float(p('spin_wheelbase_m'))
+        L_spin = wb if wb > 0.0 else float(p('lf')) + float(p('lr'))
+        self.spin = SpinCheck(L_spin, float(p('spin_r_thr')), float(p('spin_t_s')), float(p('spin_window_s')))
+        self.spin_ev = HeldEvent(p('event_hold_s'))    # FLAG_SPIN, held while spinning + event_hold_s
+        self.spin_peak = 0.0                   # largest excess (rad/s) since the last report: the margin to a SPIN
+        self.steer_hist = SteerHistory(2.0)    # steering by its own stamps: SPIN uses the steering AT the state's stamp
+        self.spin_skips = {'gyro': 0, 'steer': 0, 'stamp': 0}   # msgs without a SPIN decision since the last report
+        self.get_logger().info(
+            f'FLAG_SPIN: yaw rate > {self.spin.r_thr:.2f} rad/s outside what the steering of the last '
+            f'{self.spin.window:.2f} s explains, for {self.spin.t_spin:.2f} s; wheelbase {L_spin:.3f} m'
+            + (' (lf + lr)' if wb <= 0.0 else '') + ('' if p('use_spin_flag') else ' -- use_spin_flag false: bit OFF'))
 
         self.pub = self.create_publisher(SE, '/state_estimate', 10)
         if own_inputs:
@@ -263,6 +300,8 @@ class StateEstimateNode(Node):
     def wheel_cb(self, msg):
         self.steer = self.steer_cal.correct(msg.drive.steering_angle)
         self.last_wheel_t = self.now_s()
+        st = msg.header.stamp
+        self.steer_hist.add(st.sec + st.nanosec * 1e-9, self.steer)   # FLAG_SPIN: steering at each state's stamp
 
     def imu_cb(self, _msg):
         self.last_imu_t = self.now_s()
@@ -419,6 +458,32 @@ class StateEstimateNode(Node):
         if crash_on and bool(p('use_crash_flag')):
             flags |= SE.FLAG_CRASH
             self.flag_msgs['crash'] += 1
+        t_s = t_valid.nanoseconds * 1e-9
+        steer_t = self.steer_hist.steer_for(t_s, p('spin_steer_max_age_s'))   # the steering valid at this stamp
+        if gap:                                # IMU dropout: the yaw rate is not measured -> no SPIN decision
+            self.spin.skip(t_s)
+            self.spin_skips['gyro'] += 1
+        elif steer_t is None:                  # no steering for this moment (wheel data lost) -> no decision either
+            self.spin.skip(t_s)
+            self.spin_skips['steer'] += 1
+            if wheel_age <= p('wheel_stale_s'):
+                self.spin_skips['stamp'] += 1  # ... although wheel data ARRIVES: its stamps do not fit the IMU's
+        else:
+            n_spins = self.spin.episodes
+            if self.spin.update(t_s, r, vx, steer_t):
+                self.spin_ev.trigger(t_s)      # held while it spins + event_hold_s after
+                if self.spin.episodes != n_spins:
+                    sc = self.spin
+                    self.get_logger().warn(
+                        f'FLAG_SPIN set (spin #{sc.episodes} at t = {t_s:.3f} s): yaw rate {r:+.2f} rad/s, the '
+                        f'steering of the last {sc.window:.2f} s explains {sc.lo:+.2f} .. {sc.hi:+.2f}, excess '
+                        f'{sc.excess:.2f} > {sc.r_thr:.2f} rad/s for {sc.t_spin:.2f} s (vx {vx:+.2f} m/s, steering '
+                        f'{steer_t:+.3f} rad at this stamp)'
+                        + ('' if p('use_spin_flag') else ' -- use_spin_flag false: bit NOT set'))
+        self.spin_peak = max(self.spin_peak, self.spin.excess)
+        if self.spin_ev.active(t_s) and bool(p('use_spin_flag')):    # active() every message: it runs the hold
+            flags |= SE.FLAG_SPIN
+            self.flag_msgs['spin'] += 1
 
         # mode
         if self.mode == SE.MODE_INIT and (self.last_fix_t is None or std_xy > p('std_ok_m')):
@@ -500,11 +565,23 @@ class StateEstimateNode(Node):
             f"WHEEL SLIP msgs {self.flag_msgs['slip']}{'' if self.get_parameter('use_slip_check').value else ' (ignored)'}, "
             f"IMU DROPOUT msgs {self.flag_msgs['gap']}, NO WHEEL DATA msgs {self.flag_msgs['wheel']}"
             f"{'' if self.get_parameter('use_wheel_stale').value else ' (ignored)'}, "
-            f"CRASH msgs {self.flag_msgs['crash']}{'' if self.get_parameter('use_crash_flag').value else ' (off)'} "
-            f'(lag episodes so far {self.lag_mon.episodes}, crashes so far {self.crash_ev.count})'
+            f"CRASH msgs {self.flag_msgs['crash']}{'' if self.get_parameter('use_crash_flag').value else ' (off)'}, "
+            f"SPIN msgs {self.flag_msgs['spin']}{'' if self.get_parameter('use_spin_flag').value else ' (off)'} "
+            f'(max excess {self.spin_peak:.2f} of {self.spin.r_thr:.2f} rad/s; no decision: IMU dropout '
+            f"{self.spin_skips['gyro']}, no steering at the stamp {self.spin_skips['steer']}) "
+            f'(lag episodes so far {self.lag_mon.episodes}, crashes so far {self.crash_ev.count}, '
+            f'spins so far {self.spin.episodes})'
             + (f' | clock steps so far: {self.clock_steps}' if self.clock_steps else ''))
         self.lat_us, self.proc_us, self.mode_count = [], [], [0, 0, 0, 0]
-        self.map_checks, self.flag_msgs = 0, {'map': 0, 'lag': 0, 'slip': 0, 'gap': 0, 'wheel': 0, 'crash': 0}
+        self.map_checks = 0
+        self.flag_msgs = {'map': 0, 'lag': 0, 'slip': 0, 'gap': 0, 'wheel': 0, 'crash': 0, 'spin': 0}
+        self.spin_peak = 0.0
+        if self.spin_skips['stamp']:
+            self.get_logger().warn(
+                f"FLAG_SPIN could not decide in {self.spin_skips['stamp']} msgs although wheel data arrives: no "
+                '/vehicle/measured sample is stamped within spin_steer_max_age_s before the states -- check the '
+                'time stamps of the wheel bridge (they must use the same clock as the IMU)')
+        self.spin_skips = {'gyro': 0, 'steer': 0, 'stamp': 0}
 
 
 def main():
