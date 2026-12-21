@@ -34,7 +34,7 @@ NAMES = ('x', 'y', 'z', 'roll', 'pitch', 'yaw')
 
 
 def setup():
-    """The truth = the car mount YAML (LiDAR 0.096/0/0.122, camera 0.05/0/0.18 pitch 8)."""
+    """The truth = the car mount YAML, with whatever numbers it holds now (so the tests also cover the real layout)."""
     if cv2 is None:
         raise Skip('no cv2 (solvePnP)')
     path = os.environ.get('MOUNTS_CAR', os.path.join(REPO, 'apex_description', 'config', 'sensor_mounts_car.yaml'))
@@ -112,10 +112,16 @@ def test_realistic_session():
 
 
 def test_vertical_boards_only_are_flagged():
+    """Boards that are never tilted do not fix the height / pitch: the answer must be flagged WEAK or refused
+    (ValueError), never given out as good. Which of the two depends on the layout and the noise."""
     _, T_bl, T_bo, _ = setup()
     poses = sy.make_session(CAM, T_bo, T_bl, sy.default_specs(T_bl[2, 3], tilted=False), OBJP, sigma_px=0.3,
                             sigma_r=0.01, n_scans=10, seed=3)
-    res = lc.calibrate(poses, CAM, guess(T_bl, T_bo), T_base_laser=T_bl, n_boot=200)
+    try:
+        res = lc.calibrate(poses, CAM, guess(T_bl, T_bo), T_base_laser=T_bl, n_boot=200)
+    except ValueError as ex:
+        print(f'    ONLY VERTICAL boards (turned, never tilted): refused: {str(ex)[:100]}...')
+        return
     e = err(res, T_bo)
     print('    ONLY VERTICAL boards (turned, never tilted): spread ' +
           ', '.join(f'{nm} {s:.4f}' for nm, s in zip(NAMES, res['std'])) + f'\n    -> flagged WEAK: {res["weak"]}'

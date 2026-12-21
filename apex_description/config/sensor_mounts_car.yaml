@@ -1,30 +1,32 @@
-# Where the sensors sit on the REAL car -- PLACEHOLDERS until measured (status: placeholder -> sensor_frames WARNS).
-# Read by apex_description sensor_frames (static TFs); the car's launch file must give the EKF / obstacle node the
+# Where the sensors sit on the REAL car. LiDAR: MEASURED on the car, 21 Dec 2026. Camera: still a first guess
+# -> status stays "placeholder" (sensor_frames and the car launch WARN) until the camera-LiDAR calibration is done.
+# Read by apex_description sensor_frames (static TFs); the car's launch file gives the EKF / obstacle node the
 # SAME laser numbers (laser_x, laser_y, laser_yaw).
 #
 # base_link = the point StateEstimate reports: the car's centre of gravity, ON THE FLOOR (z = 0 = floor),
 #             x forward, y left, z up (ROS REP 103). Positions in METRES from there, angles in DEGREES:
 #   yaw > 0 = turned LEFT     pitch > 0 = tilted DOWN     roll > 0 = left side UP (clockwise, seen from behind)
 #
-# HOW TO MEASURE (car on a flat floor, wheels straight; tape measure + a phone level app):
-#   0. Mark base_link on the floor below the centre of gravity (ask the vehicle-dynamics teammate for lr = CG to
-#      rear axle -- the MPC uses the same point). Measure everything from that mark.
-#   1. laser x, y, z: to the CENTRE of the RPLIDAR's spinning head; z = floor to the middle of its window.
-#   2. laser yaw: put a box ~1 m straight ahead of the car. In /scan (Foxglove / RViz, fixed frame laser) it must
-#      be on the +x axis (angle 0). If it shows up behind, yaw: 180; on the left / right side, -90 / +90.
-#   3. camera x, y, z: to the middle of the LENS. pitch: phone level app on the camera's flat back or top.
-#   4. status: measured. Then the camera-LiDAR calibration (fusion prep) refines the camera numbers.
-#   5. Check: ros2 run apex_description check_frames --mounts car
+# HOW IT WAS MEASURED (repeat it if a sensor moves on its mount):
+#   x        from the REAR AXLE (LiDAR 0.154 m, lens 0.230 m ahead of it) minus lr = 0.1285 m (car.yaml; 50/50 weight
+#            split ASSUMED). When the axles are weighed: move both x by the same amount (new x = distance - new lr).
+#   z        floor to the middle of the LiDAR's window / to the middle of the lens.
+#   laser y, yaw   car parallel to a wall (two equal books: wall - front wheel, wall - rear wheel), wall on the LEFT,
+#            then on the RIGHT, a line fitted to the wall (tools/lidar_yaw). Direction of the wall +4.0 / +4.25 deg
+#            -> yaw = -4.0 +- 0.2 deg; distance 257 / 245 mm -> y = (245 - 257) / 2 = -6 mm.
+#   The LiDAR's distances are right to 5 mm (checked at 0.6 m and 1.5 m) -> range_offset stays 0.0 (obstacles.launch.py).
+#   camera   replaced by the result of the camera-LiDAR calibration (sensor_fusion calib_solve); then status: measured.
+#   Check on the running car:  ros2 run apex_description check_frames --mounts car --frame-prefix est/
 status: placeholder
-laser:          # the F1TENTH reference car (f1tenth_gym_ros racecar_mesh.xacro) -- NOT our car
-  x: 0.096
+laser:          # centre of the RPLIDAR's spinning head; motor side to the front
+  x: 0.0255
+  y: -0.006
+  z: 0.138
+  yaw: -4.0     # turned 4 deg to the RIGHT
+camera:         # in front of and below the LiDAR. FIRST GUESS (photo + ruler, angles assumed 0): the camera broke on
+  x: 0.1015     # 21 Dec, a new camera + holder follow
   y: 0.0
-  z: 0.122
-  yaw: 0.0
-camera:         # a guess: above and behind the LiDAR, looking slightly down
-  x: 0.05
-  y: 0.0
-  z: 0.18
+  z: 0.108
   roll: 0.0
-  pitch: 8.0
+  pitch: 0.0
   yaw: 0.0
