@@ -10,7 +10,8 @@ tested):
 Stages (launch arguments):
     lidar         RPLIDAR driver (/scan_a1_raw, frame est/laser) -> scan_deskew -> /scan_a1; sensor_frames
     localization  map_server + AMCL (thin-wall copy) + ekf_local + ekf_global + state_estimate (one process)
-                  -- needs /imu/data and /vehicle/measured (the ESP32 bridge, not written yet)
+                  -- needs /imu/data and /vehicle/measured:
+    esp           the ESP32 bridge (apex_esp_bridge): IMU + wheel speed over USB -> /imu/data, /vehicle/measured
 The LiDAR's position comes ONLY from the mounts YAML: the same numbers go to sensor_frames (TF), scan_deskew and
 both EKFs (map check). Simulator / test switches are never passed; the two whose node default is not already safe
 are passed explicitly safe (allow_test_faults false, sim_wheel_ideal_topic '').
@@ -52,6 +53,13 @@ def lidar_specs(cfg, mounts):
         {'package': 'apex_description', 'executable': 'sensor_frames', 'name': 'sensor_frames',
          'params': {'mounts_file': mounts['_path'], 'prefixes': 'est/', 'publish_laser': True}},
     ]
+
+
+def esp_specs(cfg, record=''):
+    """The ESP32 bridge: IMU (turned into the car's axes by imu_axes) + wheel speed. It only listens to the ESP32."""
+    return [{'package': 'apex_esp_bridge', 'executable': 'esp_bridge', 'name': 'esp_bridge',
+             'params': {'port': cfg['esp_port'], 'imu_axes': cfg['imu_axes'], 'accept_unconfirmed': True,
+                        'frame_id': BASE, 'record': record}}]
 
 
 def ekf_common(cfg, mounts):

@@ -6,7 +6,7 @@
 #
 # not_measured: every name in this list still has a PLACEHOLDER value (a simulator value or a guess). Each one gives a
 # WARNING at start-up. When you have measured a value: write it below AND delete its name from this list.
-not_measured: [lf, lr, imu_yaw_deg, wheel_delay_s, slip_lag_s, imu_gap_s, slip_r0, imu_gap_kus]
+not_measured: [lf, lr, imu_yaw_deg, imu_axes, wheel_delay_s, slip_lag_s, imu_gap_s, slip_r0, imu_gap_kus]
 
 # Where THIS car's learned calibrations live (speed scale, steering calibration, slip fit record). Never ~/.ros itself:
 # that is where the SIMULATOR's calibrations are, and the car must not start from them. Written ONLY through
@@ -18,7 +18,8 @@ vehicle:
   lf: 0.1285           # m, centre of gravity -> FRONT axle. PLACEHOLDER: wheelbase lf + lr = 0.257 m is measured
   lr: 0.1285           # m, centre of gravity -> REAR axle.  (27 Nov), the 50/50 SPLIT is assumed. Weigh the axles:
                        # lf = 0.257 x rear/total, lr = 0.257 x front/total. The MPC must use the SAME values.
-  imu_yaw_deg: 0.0     # deg, how the IMU's x axis is turned against the car's forward axis (CCW +). 0 = x forward
+  imu_yaw_deg: 0.0     # deg, the few degrees the IMU's x axis is turned against the car's front (CCW +), AFTER
+                       # esp.imu_axes (whole 90 deg steps). Both from: ros2 run apex_esp_bridge esp_axes <recording>
   beta_model: steer    # sideslip model: steer (kinematic, nothing to fit) until slip_k is fitted on REAL laps,
   slip_k: 0.0          # s^2/m: then beta_model: slip with the slip_k that car_slip_calib found
 
@@ -48,3 +49,7 @@ lidar:
   scan_frequency: 10.0       # Hz requested (the A1M8 delivered 7.7 Hz on 22 Oct)
   deskew_mode: full          # scan_deskew: full | restamp | off
   deskew_time_order: reverse # rplidar_ros beam order (checked against the driver source, job 163)
+
+esp:                         # the ESP32 = IMU + wheel speed over USB (apex_esp_bridge, listens only)
+  esp_port: auto             # auto = found by the name of its USB chip (1a86 USB Single Serial), or a path /dev/...
+  imu_axes: "x y z"          # the IMU's axes that point to the car's FRONT, LEFT and UP, e.g. "-y x z"

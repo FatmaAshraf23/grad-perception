@@ -13,6 +13,7 @@
   <exec_depend>apex_description</exec_depend>
   <exec_depend>lidar_perception</exec_depend>
   <exec_depend>state_estimation</exec_depend>
+  <exec_depend>apex_esp_bridge</exec_depend>
   <exec_depend>nav2_amcl</exec_depend>
   <exec_depend>nav2_map_server</exec_depend>
   <!-- rplidar_ros (Slamtec, ros2 branch) is built in its own workspace; car.launch.py checks it is sourced -->

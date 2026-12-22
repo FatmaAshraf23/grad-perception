@@ -11,7 +11,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
 from apex_bringup.car_config import ALL_NAMES, CarConfigError, _forbidden, check, load_car_config  # noqa: E402
-from apex_bringup.car_nodes import (all_params, ekf_common, lidar_specs, localization_specs,  # noqa: E402
+from apex_bringup.car_nodes import (all_params, ekf_common, esp_specs, lidar_specs, localization_specs,  # noqa: E402
                                     map_resolution, safety_problems)
 
 CAR_YAML = os.path.join(HERE, '..', 'config', 'car.yaml')
@@ -152,7 +152,64 @@ def test_risky_choices_warned():
     assert 'contract v0.4' in text and 'slip_r0' in text and 'map_check is OFF' in text
 
 
+def test_esp_settings():
+    cfg, warn = load_car_config(CAR_YAML)
+    assert cfg['esp_port'] == 'auto' and cfg['imu_axes'] == 'x y z'
+    assert any(w.startswith("imu_axes = x y z is a PLACEHOLDER") for w in warn)
+    for good in ('x y z', '-y x z', 'z -x -y', '+x -y -z'):
+        d = doc()
+        d['esp']['imu_axes'] = good
+        check(d)
+    for bad, word in (('x y', 'three different'), ('x x z', 'three different'), ('-x y z', 'mirror'),
+                      ('y x z', 'mirror'), ('x,y,z', 'three different')):
+        d = doc()
+        d['esp']['imu_axes'] = bad
+        refused(d, 'esp.imu_axes', word)
+    d = doc()
+    d['esp']['esp_port'] = 'COM4'
+    refused(d, 'esp.esp_port', 'auto or a device path')
+    d = doc()
+    d['esp']['esp_port'] = '/dev/ttyUSB0'
+    refused(d, 'their own port')
+    d = doc()
+    d['esp']['esp_prot'] = 'auto'
+    refused(d, 'esp.esp_prot', 'unknown key')
+
+
+def test_esp_axes_rule_is_the_bridges():
+    """car_config checks imu_axes without importing the bridge: both must accept exactly the same 24 mountings."""
+    import itertools
+    from apex_bringup.car_config import axes_problem
+    sys.path.insert(0, os.path.join(HERE, '..', '..', 'apex_esp_bridge'))
+    try:
+        from apex_esp_bridge.samples import parse_axes
+    except ImportError:
+        print('    (apex_esp_bridge not found next to apex_bringup: comparison skipped)')
+        return
+    n = 0
+    for p in itertools.permutations('xyz'):
+        for s in itertools.product(('', '-'), repeat=3):
+            text = ' '.join(a + b for a, b in zip(s, p))
+            try:
+                parse_axes(text)
+                ok = True
+            except ValueError:
+                ok = False
+            assert ok == (axes_problem(text) == ''), text
+            n += ok
+    assert n == 24
+
+
 # ---------------------------------------------------------------- car_nodes
+def test_esp_bridge_spec():
+    cfg, _ = load_car_config(CAR_YAML)
+    s = esp_specs(cfg, '/tmp/x.raw')[0]
+    assert (s['package'], s['executable'], s['name']) == ('apex_esp_bridge', 'esp_bridge', 'esp_bridge')
+    assert s['params'] == {'port': 'auto', 'imu_axes': 'x y z', 'accept_unconfirmed': True,
+                           'frame_id': 'est/base_link', 'record': '/tmp/x.raw'}
+    assert safety_problems(esp_specs(cfg)) == []
+
+
 def test_laser_numbers_come_only_from_the_mounts():
     cfg, _ = load_car_config(CAR_YAML)
     specs = lidar_specs(cfg, MOUNTS) + loc_specs(cfg)

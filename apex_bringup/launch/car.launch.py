@@ -3,6 +3,8 @@
     ros2 launch apex_bringup car.launch.py                         LiDAR only (today: RPLIDAR + de-skew + frames)
     ros2 launch apex_bringup car.launch.py localization:=true map:=<map.yaml> track:=<track> x0:=.. y0:=.. yaw0:=..
                                                                    + map, AMCL, both EKFs, StateEstimate
+                                                                   + the ESP32 bridge (IMU + wheel speed)
+    ros2 launch apex_bringup car.launch.py esp:=true [esp_record:=<new file.raw>]      LiDAR + the ESP32 bridge only
     ros2 launch apex_bringup car.launch.py config:=<other car.yaml>   (default: this package's config/car.yaml)
 Check the settings without starting anything:  ros2 run apex_bringup check_car_config
 
@@ -27,7 +29,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 from apex_bringup.car_config import load_car_config
-from apex_bringup.car_nodes import (lidar_specs, localization_specs, map_resolution, safety_problems)
+from apex_bringup.car_nodes import (esp_specs, lidar_specs, localization_specs, map_resolution, safety_problems)
 
 
 class _QuotedStr(str):
@@ -92,6 +94,12 @@ def _car(context):
     if yes('lidar'):
         info.append(LogInfo(msg=f'CAR: RPLIDAR driver {_check_rplidar()}'))
         specs += lidar_specs(cfg, mounts)
+    esp = arg('esp').lower()
+    if esp not in ('auto', 'true', 'false'):
+        raise RuntimeError(f"esp:={arg('esp')}: auto (= with localization), true or false")
+    with_esp = esp == 'true' or (esp == 'auto' and yes('localization'))
+    if with_esp:
+        specs += esp_specs(cfg, os.path.expanduser(arg('esp_record')))
     if yes('localization'):
         missing = [n for n in ('map', 'track', 'x0', 'y0', 'yaw0') if not arg(n)]
         if missing:
@@ -108,7 +116,7 @@ def _car(context):
     os.makedirs(cfg['calibration_dir'], exist_ok=True)
     out = [LogInfo(msg=f"CAR: settings {cfg['_path']}, mounts {mounts['_path']} (status {mounts['status']}), "
                        f"calibrations {cfg['calibration_dir']}, stages: lidar {yes('lidar')}, "
-                       f"localization {yes('localization')}")] + info
+                       f"localization {yes('localization')}, esp {with_esp}")] + info
     out += [LogInfo(msg=f'CAR WARNING: {w}') for w in warnings]
     if not specs:
         out.append(LogInfo(msg='CAR: nothing to start (lidar:=false localization:=false)'))
@@ -122,6 +130,9 @@ def generate_launch_description():
         DeclareLaunchArgument('lidar', default_value='true'),
         DeclareLaunchArgument('localization', default_value='false',
                               description='map + AMCL + EKFs + StateEstimate (needs /imu/data, /vehicle/measured)'),
+        DeclareLaunchArgument('esp', default_value='auto',
+                              description='ESP32 bridge (IMU + wheel speed): auto = with localization, true, false'),
+        DeclareLaunchArgument('esp_record', default_value='', description="new file for the ESP32's raw bytes"),
         DeclareLaunchArgument('map', default_value='', description='map_server YAML of the real track'),
         DeclareLaunchArgument('track', default_value='', description='apex_track track name for the StateEstimate'),
         DeclareLaunchArgument('x0', default_value=''),

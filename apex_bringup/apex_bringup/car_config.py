@@ -53,6 +53,10 @@ SCHEMA = {
         'deskew_mode': (str, ('full', 'restamp', 'off')),
         'deskew_time_order': (str, ('reverse', 'forward')),
     },
+    'esp': {
+        'esp_port': (str, None),
+        'imu_axes': (str, None),
+    },
 }
 TOP_KEYS = ('not_measured', 'calibration_dir') + tuple(SCHEMA)
 ALL_NAMES = {k: sec for sec, keys in SCHEMA.items() for k in keys}
@@ -95,6 +99,27 @@ def _check_value(sec, key, v, rule):
         return f'{sec}.{key} = {v!r}: must be one of {list(rule[1])}'
     if key == 'serial_port' and not v.startswith('/dev/'):
         return f'{sec}.{key} = {v!r}: must be a device path (/dev/...)'
+    if key == 'esp_port' and v != 'auto' and not v.startswith('/dev/'):
+        return f'{sec}.{key} = {v!r}: must be auto or a device path (/dev/...)'
+    if key == 'imu_axes':
+        return axes_problem(v)
+    return ''
+
+
+def axes_problem(text):
+    """'' if text names the IMU axes for the car's front, left, up as a real mounting ('x y z', '-y x z', ...).
+    The same rule as apex_esp_bridge.samples.parse_axes (a test compares them), here without importing the bridge."""
+    words = text.split()
+    names = [w.lstrip('+-') for w in words]
+    if len(words) != 3 or sorted(names) != ['x', 'y', 'z']:
+        return (f"esp.imu_axes = {text!r}: three different axes for the car's front, left, up, e.g. 'x y z' or "
+                "'-y x z'")
+    order = tuple('xyz'.index(n) for n in names)
+    sign = 1
+    for w in words:
+        sign *= -1 if w.startswith('-') else 1
+    if sign * (1 if order in ((0, 1, 2), (1, 2, 0), (2, 0, 1)) else -1) < 0:
+        return f'esp.imu_axes = {text!r}: a mirror image (left and right swapped), no real mounting gives it'
     return ''
 
 
@@ -156,6 +181,9 @@ def check(doc, path='car.yaml'):
     if len(set(nm)) != len(nm):
         problems.append('not_measured: a name is listed twice')
     cfg['not_measured'] = [n for n in nm if n in ALL_NAMES]
+    if cfg.get('esp_port') is not None and cfg.get('esp_port') == cfg.get('serial_port'):
+        problems.append(f"esp.esp_port = lidar.serial_port = {cfg['esp_port']!r}: the ESP32 and the LiDAR need "
+                        'their own port')
 
     if problems:
         raise CarConfigError(f'{path}: {len(problems)} problem(s):\n  - ' + '\n  - '.join(problems))
