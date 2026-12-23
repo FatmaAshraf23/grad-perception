@@ -155,7 +155,10 @@ def test_risky_choices_warned():
 def test_esp_settings():
     cfg, warn = load_car_config(CAR_YAML)
     assert cfg['esp_port'] == 'auto' and cfg['imu_axes'] == 'x y z'
-    assert any(w.startswith("imu_axes = x y z is a PLACEHOLDER") for w in warn)
+    assert not any(w.startswith(('imu_axes = ', 'imu_yaw_deg = ')) for w in warn)        # measured 23 Dec
+    d = doc()
+    d['not_measured'] = ['imu_axes']
+    assert any(w.startswith("imu_axes = x y z is a PLACEHOLDER") for w in check(d)[1])
     for good in ('x y z', '-y x z', 'z -x -y', '+x -y -z'):
         d = doc()
         d['esp']['imu_axes'] = good
