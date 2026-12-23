@@ -6,7 +6,7 @@
 #
 # not_measured: every name in this list still has a PLACEHOLDER value (a simulator value or a guess). Each one gives a
 # WARNING at start-up. When you have measured a value: write it below AND delete its name from this list.
-not_measured: [lf, lr, wheel_delay_s, slip_lag_s, imu_gap_s, slip_r0, imu_gap_kus]
+not_measured: [wheel_delay_s, slip_lag_s, imu_gap_s, slip_r0, imu_gap_kus]
 
 # Where THIS car's learned calibrations live (speed scale, steering calibration, slip fit record). Never ~/.ros itself:
 # that is where the SIMULATOR's calibrations are, and the car must not start from them. Written ONLY through
@@ -15,9 +15,10 @@ not_measured: [lf, lr, wheel_delay_s, slip_lag_s, imu_gap_s, slip_r0, imu_gap_ku
 calibration_dir: ~/.ros/apex_car
 
 vehicle:
-  lf: 0.1285           # m, centre of gravity -> FRONT axle. PLACEHOLDER: wheelbase lf + lr = 0.257 m is measured
-  lr: 0.1285           # m, centre of gravity -> REAR axle.  (27 Nov), the 50/50 SPLIT is assumed. Weigh the axles:
-                       # lf = 0.257 x rear/total, lr = 0.257 x front/total. The MPC must use the SAME values.
+  lf: 0.1322           # m, centre of gravity -> FRONT axle. MEASURED 22 Dec: axles weighed with the battery in its tray,
+  lr: 0.1248           # m, centre of gravity -> REAR axle.  rear 868 g, front 819 g (whole car 1670 g: CG good to ~1.4 mm)
+                       # lf = 0.257 x rear/total, lr = 0.257 x front/total. The MPC must use the SAME values. Changing lr
+                       # also moves both x in apex_description/config/sensor_mounts_car.yaml (see there).
   imu_yaw_deg: -0.3    # deg, the few degrees the IMU's x axis is turned against the car's front (CCW +), AFTER
                        # esp.imu_axes (whole 90 deg steps). Both from: ros2 run apex_esp_bridge esp_axes <recording>
                        # MEASURED 23 Dec (car tilted by hand: good to ~2 deg). Again if the IMU is moved.

@@ -8,8 +8,8 @@
 #   yaw > 0 = turned LEFT     pitch > 0 = tilted DOWN     roll > 0 = left side UP (clockwise, seen from behind)
 #
 # HOW IT WAS MEASURED (repeat it if a sensor moves on its mount):
-#   x        from the REAR AXLE (LiDAR 0.154 m, lens 0.230 m ahead of it) minus lr = 0.1285 m (car.yaml; 50/50 weight
-#            split ASSUMED). When the axles are weighed: move both x by the same amount (new x = distance - new lr).
+#   x        from the REAR AXLE (LiDAR 0.154 m, lens 0.230 m ahead of it) minus lr = 0.1248 m (car.yaml; axles weighed
+#            22 Dec). If lr changes: move both x by the same amount (new x = distance - new lr).
 #   z        floor to the middle of the LiDAR's window / to the middle of the lens.
 #   laser y, yaw   car parallel to a wall (two equal books: wall - front wheel, wall - rear wheel), wall on the LEFT,
 #            then on the RIGHT, a line fitted to the wall (tools/lidar_yaw). Direction of the wall +4.0 / +4.25 deg
@@ -19,12 +19,12 @@
 #   Check on the running car:  ros2 run apex_description check_frames --mounts car --frame-prefix est/
 status: placeholder
 laser:          # centre of the RPLIDAR's spinning head; motor side to the front
-  x: 0.0255
+  x: 0.0292
   y: -0.006
   z: 0.138
   yaw: -4.0     # turned 4 deg to the RIGHT
 camera:         # in front of and below the LiDAR. FIRST GUESS (photo + ruler, angles assumed 0): the camera broke on
-  x: 0.1015     # 21 Dec, a new camera + holder follow
+  x: 0.1052     # 21 Dec, a new camera + holder follow
   y: 0.0
   z: 0.108
   roll: 0.0
