@@ -277,6 +277,37 @@ def test_mismatch_alarm_needs_a_gap():
         raise AssertionError(f'no ValueError for {kw}')
 
 
+def test_plateau_cut_by_the_search_edge_is_no_measurement():
+    """2026-12-24: the true optimum is at or beyond the window -> at_edge, never a valid along error (both signs)."""
+    ang, r = exact_scan((2.0, 0.1, 0.0))
+    for err in (1.0, 1.05, -1.0, -1.05):
+        res = shift_search(FIELD, (2.0 + err, 0.1, 0.0), LASER, ang, r, SHIFTS)
+        assert not ShiftMonitor().valid(res), (err, res)
+        assert res.at_edge, (err, res)
+
+
+def test_error_inside_the_window_is_still_caught():
+    ang, r = exact_scan((2.0, 0.1, 0.0))
+    for err in (0.4, 0.5, 0.8, -0.4, -0.8):
+        res = shift_search(FIELD, (2.0 + err, 0.1, 0.0), LASER, ang, r, SHIFTS)
+        assert ShiftMonitor().valid(res), (err, res)
+        assert not res.at_edge, (err, res)
+
+
+def test_recorded_false_alarm_dcbc8014():
+    """The recorded scan + EKF pose of Omar's 19 s stop: real error 0.12 m, the old rule 'measured' -0.95 m."""
+    f = np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'edge_case_dcbc8014.npz'))
+    occ = np.zeros(tuple(f['shape']), dtype=bool)
+    occ[f['rows'], f['cols']] = True
+    field = DistanceField(occ, float(f['res']), float(f['ox']), float(f['oy']))
+    res = shift_search(field, f['pose'], LASER, f['angles'], f['ranges'], SHIFTS)
+    assert abs(res.shift + 0.95) < 1e-6 and abs(res.gain - 0.0722222) < 1e-6 and res.width <= 0.3 + 1e-9, res
+    m = MismatchAlarm()
+    assert m.classify(res) == NEITHER, m.classify(res)        # not BAD, and not CLEAN either (old rule: 2 = BAD_ALONG)
+    assert res.at_edge, res
+    assert m.classify(res._replace(at_edge=False)) == BAD_ALONG       # what the old rule said
+
+
 if __name__ == '__main__':
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_') and callable(f)]
     fails = 0

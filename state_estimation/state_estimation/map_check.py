@@ -42,7 +42,8 @@ from collections import namedtuple
 
 import numpy as np
 
-ShiftResult = namedtuple('ShiftResult', 'shift gain width fit0 fit_best n_beams')
+# at_edge (2026-12-24): the best fit reaches the end of the search window -> `shift` is NOT a measurement
+ShiftResult = namedtuple('ShiftResult', 'shift gain width fit0 fit_best n_beams at_edge', defaults=(False,))
 
 
 def make_shifts(max_shift=1.0, step=0.05):
@@ -150,15 +151,20 @@ def shift_search(field, pose, laser, beam_angles, ranges, shifts, tol=0.10, min_
     else:
         shift = float(shifts[b])
     near = shifts[fits >= best - width_band]
+    # The best fit is also reached at the first / last shift tried: the true optimum may lie further out,
+    # so the plateau is cut off and its middle means nothing (Omar's run dcbc8014, 2026-12-24: plateau
+    # -1.00 / -0.95 / -0.90 -> middle -0.95 passed the s_edge test; the real error was 0.12 m).
+    at_edge = bool(max(fits[0], fits[-1]) >= best - 1e-12)
     return ShiftResult(shift, best - float(fits[i0]), float(near.max() - near.min()),
-                       float(fits[i0]), best, n)
+                       float(fits[i0]), best, n, at_edge)
 
 
 class ShiftMonitor:
     """Alarm when k results in a row show a clear along-track error:
     s_min <= |shift| <= s_edge (a best shift at the edge of the search window is no measurement:
     the true optimum may lie further out), gain >= g_min (the scan fits clearly better there)
-    and width <= w_max (one sharp optimum, not a flat corridor)."""
+    width <= w_max (one sharp optimum, not a flat corridor) and not at_edge (the best-fit plateau
+    must end INSIDE the search window; s_edge alone only looked at its middle)."""
 
     def __init__(self, s_min=0.3, s_edge=0.95, g_min=0.05, w_max=0.3, k=2):
         self.s_min, self.s_edge, self.g_min, self.w_max, self.k = s_min, s_edge, g_min, w_max, int(k)
@@ -166,7 +172,7 @@ class ShiftMonitor:
         self.alarm = False
 
     def valid(self, res):
-        return (res is not None and self.s_min <= abs(res.shift) <= self.s_edge
+        return (res is not None and not res.at_edge and self.s_min <= abs(res.shift) <= self.s_edge
                 and res.gain >= self.g_min and res.width <= self.w_max)
 
     def update(self, res):
@@ -186,7 +192,7 @@ class MismatchAlarm:
 
     Every checked scan (the shift_search result at the EKF pose, or None) is put in one class:
       BAD     the scan says the pose is wrong, for one of two reasons (or both):
-              along  s_min <= |shift| <= s_edge, gain >= g_min, width <= w_max: one clear optimum that
+              along  s_min <= |shift| <= s_edge, gain >= g_min, width <= w_max, not at_edge: one clear optimum that
                      far along the heading (the ShiftMonitor rule; it MEASURES along-track errors on
                      straights, where AMCL only gives corridor fixes);
               fit    fit0 < fit_bad: the scan hardly fits the map at the EKF pose at all (a sideways or
