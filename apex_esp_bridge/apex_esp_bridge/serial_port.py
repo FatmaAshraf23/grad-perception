@@ -1,7 +1,7 @@
-"""serial_port.py -- the ESP32's USB port: read only, one reader, opened without restarting the ESP32. No ROS.
+"""serial_port.py -- the ESP32's USB port: one program, opened without restarting the ESP32. No ROS.
 
-READ ONLY   the port is opened with O_RDONLY: whatever bug this program has, it CANNOT send anything to the motor
-            controller. (Sending Control's commands later needs its own, separately tested step.)
+READ ONLY   unless writing is asked for (the bridge's enable_commands), the port is opened with O_RDONLY: whatever bug
+            this program has, it CANNOT send anything to the motor controller.
 NO RESTART  8 Dec: the ESP32 restarted every time the test program opened the port. The likely reason: the board has a
             circuit for uploading programs that restarts the chip when the control lines DTR and RTS are DIFFERENT.
             Linux switches both on together when a port is opened, which does nothing; pyserial then changes them one
@@ -39,10 +39,10 @@ def find_esp(dev='/dev'):
 
 class EspPort:
 
-    def __init__(self, path):
+    def __init__(self, path, write=False):
         self.path = path
         try:
-            self.fd = os.open(path, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+            self.fd = os.open(path, (os.O_RDWR if write else os.O_RDONLY) | os.O_NOCTTY | os.O_NONBLOCK)
         except OSError as e:
             hint = {errno.EACCES: 'no permission: user not in the group dialout (container: --group-add dialout)',
                     errno.ENOENT: 'not there: USB cable? (container: is /dev passed in?)'}.get(e.errno, e.strerror)
@@ -75,6 +75,15 @@ class EspPort:
         if not b:                                                # "ready" but empty = the device is gone
             raise PortError(errno.EIO, f'{self.path}: lost (the device has disappeared)')
         return b
+
+    def write(self, data):
+        """All of it at once, never waiting. PortError if it does not fit: a late command is worse than none."""
+        try:
+            n = os.write(self.fd, data)
+        except (OSError, TypeError) as e:         # TypeError: closed in the meantime
+            raise PortError(getattr(e, 'errno', None) or errno.EIO, f'{self.path}: cannot write ({e})') from e
+        if n != len(data):
+            raise PortError(errno.EIO, f'{self.path}: only {n} of {len(data)} bytes written')
 
     def close(self):
         if self.fd is not None:

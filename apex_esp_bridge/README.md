@@ -7,11 +7,31 @@ over USB. This package turns those bytes into the two topics our estimator alrea
 |---|---|---|
 | `/imu/data` | `sensor_msgs/Imu` | gyro (rad/s) + accelerometer (m/s², standing still: z = +9.8), car axes: x forward, y left, z up |
 | `/vehicle/measured` | `ackermann_msgs/AckermannDriveStamped` | `drive.speed` m/s (+ forward), `drive.steering_angle` rad (+ left, the COMMANDED angle; 0 while disarmed) |
+| `/embedded/native_latch` | `std_msgs/String` (JSON) | the steering and acceleration **command the ESP32 is using** (not a measurement), for the supervisor and the MPC. Only from firmware profile 12, only while armed (`latch.py`) |
 | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | 1 / s: connected?, restarts, IMU healthy?, why samples were not used |
 
 `header.stamp` is the time the sample was **taken**, in the Pi's clock (`clock_map.py`, ~0.1 ms).
 
-**It only listens.** The port is opened read-only: it cannot send commands to the motor or the steering.
+**By default it only listens.** The port is opened read-only: it cannot send commands to the motor or the steering.
+
+## Driving (`enable_commands:=true`)
+Needs firmware profile 12 (command timeout + output frame). The rules are in `command_link.py`.
+
+| name | type | what |
+|---|---|---|
+| `/pre_drive` | `AckermannDriveStamped`, in | the supervisor's command: `steering_angle` rad (+ left), `acceleration` m/s². `speed` is not used |
+| `/supervisor/selection` | `String` (JSON), in | whose command it is → `source` in `/embedded/native_latch` |
+| `/embedded/actuator_status` | `String` (JSON), out | 20 / s: `ready`, `estop_clear`, `expiry_ready` for the supervisor's launch. Needs `vehicle_profile_sha256` |
+| `/esp/arm`, `/esp/disarm` | `std_srvs/Trigger` | a person unlocks / stops the motor and the steering |
+
+- Only `/esp/arm` arms, never the program itself. Refused while the car moves, without drive commands, or when the
+  command asks to accelerate.
+- No command for 150 ms → brake with the steering held, then disarmed.
+- Cable out, ESP32 restarted, no answer for 80 ms or no wheel speed → nothing more is sent; the ESP32 stops by itself
+  after 100 ms. After every stop a person must arm again.
+- `estop_clear` is false: no emergency stop is connected to the ESP32. `assume_estop_clear:=true` pretends it is
+  released. Only for tests and raised wheels.
+- It is NOT an emergency stop: if the ESP32's own program freezes, only cutting the motor power stops the car.
 
 ## Start
 ```
@@ -44,6 +64,9 @@ turn and the distance (gyro and wheel scale).
 ## Tests
 ```
 python3 test/test_esp_bridge.py     # no ROS: decoder (= the embedded team's on clean + damaged bytes), rules, clocks,
-                                    # port, recordings of 8 Dec, mounting check for all 24 mountings
+                                    # port, native_latch, recordings of 8 Dec, mounting check for all 24 mountings
+python3 test/test_command_link.py   # no ROS: arming, driving, every way to stop, with a pretend ESP32 that answers
+python3 test/test_drive_node.py     # ROS: the same through the topics and services
+                                    # both with APEX_FW_LIB=<firmware built for the PC>: against the real firmware code
 python3 test/test_bridge_node.py    # ROS: the node with a pretend ESP32 (fake_esp), cable pulled, restart, IMU silent
 ```

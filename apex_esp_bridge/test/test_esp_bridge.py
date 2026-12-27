@@ -4,9 +4,12 @@ Run: python3 test/test_esp_bridge.py   (or pytest)
 
 data/ = two pieces of the real recordings of 8 Dec 2026 (the car's ESP32 on the Pi, motor battery unplugged):
   rolled_forward.raw    4 s: standing, then rolled forward by hand (one invalid wheel sample at the start of the roll)
-  imu_wire_loose.raw    5.2 s: the IMU hung on its wires and lost contact"""
+  imu_wire_loose.raw    5.2 s: the IMU hung on its wires and lost contact
+NOT from the car: profile12_simulated.raw, 3 s: firmware profile 12 run on a PC, no IMU, no encoder. Armed at 0.72 s,
+steering 0.1, then -0.2 rad, commands stop at 2.5 s and the firmware's own timeout brakes."""
 import errno
 import itertools
+import json
 import math
 import os
 import random
@@ -25,6 +28,7 @@ from apex_esp_bridge import frames as fr  # noqa: E402
 from apex_esp_bridge.clock_map import WIRE_US, ClockMap  # noqa: E402
 from apex_esp_bridge.core import BridgeCore  # noqa: E402
 from apex_esp_bridge.fake_esp import FakeEsp  # noqa: E402
+from apex_esp_bridge.latch import VALID_NS, native_latch  # noqa: E402
 from apex_esp_bridge.raw_log import RawLog, read_raw_log  # noqa: E402
 from apex_esp_bridge.samples import ImuSample, Samples, parse_axes, turn  # noqa: E402
 from apex_esp_bridge.serial_port import EspPort, PortError, find_esp  # noqa: E402
@@ -347,6 +351,25 @@ def test_port_reads_and_is_read_only_and_exclusive():
         assert 'not there' in str(e)
 
 
+def test_port_writes_only_when_asked():
+    esp = FakeEsp()
+    p = EspPort(esp.path, write=True)
+    p.write(b'\xa5\x5a\x00\x0d\x0a\xff\x03\x11\x13')
+    assert os.read(esp.master, 100) == b'\xa5\x5a\x00\x0d\x0a\xff\x03\x11\x13'
+    try:
+        for _ in range(10000):                                 # nobody takes the bytes: it must fail, not wait
+            p.write(b'x' * 64)
+        raise AssertionError('a full port was not noticed')
+    except PortError as e:
+        assert 'write' in str(e) or 'written' in str(e)
+    p.close()
+    try:
+        p.write(b'x')
+        raise AssertionError('written to a closed port')
+    except PortError:
+        pass
+
+
 def test_find_esp():
     d = tempfile.mkdtemp()
     os.makedirs(os.path.join(d, 'serial/by-id'))
@@ -425,6 +448,86 @@ def test_samples_pairs():
     s.feed(d._replace(seq=9))
     s.feed(fr.Timing(9, 3, 0, 1, 40_200, 40_100, 40_090, 0))
     assert s.count['pairs lost on the way'] == 3
+
+
+
+# ---------------------------------------------------------------------------------- the command in use (native_latch)
+def run_outputs(core, reads):
+    """-> [(arrival in ROS time, stamp, frames.Output)]"""
+    out = []
+    for raw, diff, data in reads:
+        core.feed(data, raw, diff)
+        out += [(raw + diff, st, m) for st, m in core.outputs]
+    return out
+
+
+def test_native_latch_from_the_firmware():
+    core = BridgeCore()
+    got = run_outputs(core, read_raw_log(os.path.join(DATA, 'profile12_simulated.raw')))
+    rows = []
+    for now, stamp, m in got:
+        text = native_latch(stamp, m, 'me')
+        assert (text is None) == (not m.flags & fr.OUT_ARMED), 'published exactly while armed'
+        if text:
+            j = json.loads(text)
+            assert 0 <= now - j['stamp_ns'] < 5_000_000 and j['valid_until_ns'] == j['stamp_ns'] + VALID_NS
+            rows.append(j)
+    assert len(rows) > 200                       # armed for 2.3 s, 100 / s
+    for a, b in zip(rows, rows[1:]):
+        assert b['sequence'] == a['sequence'] + 1 and 0 < b['stamp_ns'] - a['stamp_ns'] < 15_000_000
+    used = [(round(j['delta_rad'], 3), j['a_cmd_mps2']) for j in rows]
+    assert (0.1, 0.0) in used and (-0.2, 0.0) in used, 'the angles in use'
+    assert used[-1] == (-0.2, -3.0) and got[-1][2].flags & fr.OUT_TIMED_OUT, 'its own brake after the timeout'
+    r = rows[0]
+    assert set(r) == {'schema', 'producer', 'clock', 'epoch', 'sequence', 'stamp_ns', 'valid_until_ns', 'source',
+                      'selection_stamp_ns', 'delta_rad', 'a_cmd_mps2', 'confirmed_latched'}
+    assert (r['schema'], r['producer'], r['clock'], r['source'], r['selection_stamp_ns'], r['confirmed_latched']) == \
+        ('apex.embedded.native-latch/1', 'me', 'ros', 'EXTERNAL', None, True)
+
+
+def test_nothing_is_confirmed_when_disarmed_or_not_written():
+    m = fr.Output(1, 1, fr.OUT_ARMED | fr.OUT_WRITTEN, 0, 1, 5, 0.1, 0.5)
+    assert native_latch(10, m, 'me') is not None
+    for flags in (0, fr.OUT_ARMED, fr.OUT_WRITTEN):
+        assert native_latch(10, m._replace(flags=flags), 'me') is None
+
+
+def test_output_frames_lost_damaged_and_after_a_restart():
+    armed = fr.OUT_ARMED | fr.OUT_WRITTEN
+    n = 200
+    a, t = still(2, boot=1, output=[(armed, 0.1, 0.5)] * n)
+    b, _ = still(2, boot=2, output=[(armed, 0.2, 0.5)] * n)
+    arr = sim.arrivals(np.arange(2 * n) * 0.01)
+    core = BridgeCore()
+    a[150] = a[150][:-1] + bytes([a[150][-1] ^ 1])               # the output frame is the last one of a step
+    got = run_outputs(core, [(x, 0, p) for x, p in zip(arr, a + b)])
+    first, second = [g for g in got if g[2].boot == 1], [g for g in got if g[2].boot == 2]
+    seq = [m.report for _, _, m in first]
+    assert 151 not in seq and 150 in seq and 152 in seq, 'a damaged frame is a gap, not a wrong value'
+    assert 140 < len(second) < 155, 'after a restart: nothing until the new clock is known (0.5 s)'
+    for now, stamp, _ in got:
+        assert 0 <= now - stamp < 6_000_000
+    assert all(y > x for x, y in zip([g[1] for g in got], [g[1] for g in got][1:]))
+
+
+def test_impossible_output_frames_are_refused():
+    def frame(flags=3, zero=0, steer=0.1, accel=0.0):
+        return fr.make_frame(fr.OUTPUT, 1, struct.pack('<4B5IQ2f', flags, 0, 0, zero, 1, 1, 1, 1, 1, 5, steer, accel))
+    assert len(frame()) == 46 and abs(fr.decode(frame()).steering - 0.1) < 1e-7
+    for bad in (dict(flags=32), dict(zero=1), dict(steer=math.nan), dict(accel=math.inf)):
+        try:
+            fr.decode(frame(**bad))
+        except ValueError:
+            continue
+        raise AssertionError(f'accepted: {bad}')
+
+
+def test_the_new_frame_changes_nothing_for_imu_and_wheel():
+    old, t = still(3, seed=4)
+    new, _ = still(3, seed=4, output=[(3, 0.1, 0.0)] * 300)
+    arr = sim.arrivals(t)
+    x, y = run(BridgeCore(), old, arr), run(BridgeCore(), new, arr)
+    assert len(x) > 300 and x == y
 
 
 if __name__ == '__main__':
