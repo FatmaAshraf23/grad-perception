@@ -1,0 +1,7 @@
+# BACKUP of the Pi's ~/.ros/apex_car/ekf_speed_scale.yaml (the car reads that one, not this copy).
+# Wheel-speed scale from push.py: 5 pushes by hand over 1.5 m, encoder 1.628 .. 1.645 m, spread 1.0 %.
+# v_true = k * v_measured. Valid for firmware with wheel 65 mm, gearing 8.27: measure again if either is changed there.
+speed_scale: 0.919969
+speed_scale_sigma: 0.006
+trials: 5
+saved: 2026-12-27 20:48:37
