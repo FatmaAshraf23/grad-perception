@@ -9,6 +9,7 @@ from apex_esp_bridge import frames as fr
 from apex_esp_bridge.clock_map import ClockMap
 from apex_esp_bridge.samples import ImuSample, Samples
 
+CLOCK_ERROR_NS = 1_000_000                        # clock_map.py is better than this
 CLOCK_BACK_NS = 500_000_000                       # stamps going back by more than this = somebody set the Pi's clock
 
 
@@ -21,6 +22,8 @@ class BridgeCore:
         self.count = collections.Counter()
         self.restarts = 0
         self.last = {}                            # kind of sample -> its last stamp
+        self.control = []                         # of the last feed(): Status, Diagnostic, Output for command_link.py
+        self.outputs = []                         # of the last feed(): [(stamp in ROS time [ns], frames.Output), ...]
 
     def link_lost(self):
         """The port was closed: half a frame may be left over, and nobody knows how long the pause lasts."""
@@ -28,13 +31,19 @@ class BridgeCore:
         self.clock.reset()
 
     def feed(self, chunk, raw_ns, ros_minus_raw_ns):
-        """One read from the port + its arrival time -> [(stamp in ROS time [ns], ImuSample or WheelSample), ...]"""
-        out = []
+        """One read from the port + its arrival time -> [(stamp in ROS time [ns], ImuSample or WheelSample), ...]
+        The commands the ESP32 is using (firmware profile 12) are in self.outputs afterwards."""
+        out, self.outputs, self.control = [], [], []
         for frame in self.finder.feed(chunk):
             try:
                 m = fr.decode(frame)
             except ValueError as e:
                 self.count[str(e)] += 1
+                continue
+            if isinstance(m, (fr.Status, fr.Diagnostic, fr.Output)):
+                self.control.append(m)
+            if isinstance(m, fr.Output):
+                self._output(m, raw_ns, ros_minus_raw_ns)
                 continue
             pair = self.samples.feed(m)
             if self.samples.restarts != self.restarts:
@@ -58,6 +67,26 @@ class BridgeCore:
                 self.last[kind] = stamp
                 out.append((stamp, s))
         return out
+
+    def _output(self, m, raw_ns, ros_minus_raw_ns):
+        if m.boot != self.samples.boot or not self.clock.ready:
+            self.count['output: clock not matched yet'] += 1    # after a restart: the old clock must not be used
+            return
+        stamp = int(self.clock.to_pi_us(m.written_us) * 1e3) + ros_minus_raw_ns
+        arrival, last = raw_ns + ros_minus_raw_ns, self.last.get('output')
+        # Two reports can be < 1 ms apart, closer than the clocks are known. A lost report makes the MPC forget its
+        # history, so an error of that size is corrected, not refused.
+        if arrival < stamp < arrival + CLOCK_ERROR_NS:
+            stamp = arrival
+        if last is not None and last - CLOCK_ERROR_NS < stamp <= last:
+            stamp = last + 1000
+        if stamp > arrival + CLOCK_ERROR_NS:
+            self.count['output: time in the future'] += 1
+        elif last is not None and last - CLOCK_BACK_NS < stamp <= last:
+            self.count['output: stamp not after the last one'] += 1
+        else:
+            self.last['output'] = stamp
+            self.outputs.append((stamp, m))
 
     def not_used(self):
         """Why samples or bytes were not used so far (for the log). Called from the report timer while the reading

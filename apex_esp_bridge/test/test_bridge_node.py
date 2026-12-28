@@ -4,6 +4,7 @@ Run: python3 test/test_bridge_node.py   (or pytest)
 
 What it checks: the two topics arrive at 100/s with increasing stamps that are a few ms old and the right numbers;
 nothing arrives while the cable is out or the IMU is silent; everything comes back by itself; a restart is noticed."""
+import json
 import os
 import sys
 import tempfile
@@ -26,6 +27,7 @@ try:
     from rclpy.node import Node
     from rclpy.parameter import Parameter
     from sensor_msgs.msg import Imu
+    from std_msgs.msg import String
 except ImportError:
     rclpy = None
 
@@ -73,13 +75,15 @@ def test_node():
     class Ears(Node):
         def __init__(self):
             super().__init__('ears')
-            self.imu, self.wheel, self.diag = [], [], []
+            self.imu, self.wheel, self.diag, self.latch = [], [], [], []
             now = time.time
             s = lambda m: m.header.stamp.sec + 1e-9 * m.header.stamp.nanosec  # noqa: E731
             self.create_subscription(Imu, '/imu/data', lambda m: self.imu.append((now(), s(m), m)), 200)
             self.create_subscription(AckermannDriveStamped, '/vehicle/measured',
                                      lambda m: self.wheel.append((now(), s(m), m)), 200)
             self.create_subscription(DiagnosticArray, '/diagnostics', self.diag.append, 10)
+            self.create_subscription(String, '/embedded/native_latch',
+                                     lambda m: self.latch.append((now(), json.loads(m.data))), 200)
 
     ears = Ears()
     ex = SingleThreadedExecutor()
@@ -104,7 +108,8 @@ def test_node():
     t_in = time.time()
     time.sleep(1.2)
     t2, g2, a2, v2 = movement(5.0)
-    send(sim.esp_bytes(t2, g2, a2, v2, mount=mount, boot=2, seed=1, steering=0 * t2 + 0.15), t2)
+    send(sim.esp_bytes(t2, g2, a2, v2, mount=mount, boot=2, seed=1, steering=0 * t2 + 0.15,
+                       output=[(3 if x < 4.0 else 2, 0.15, 0.5) for x in t2]), t2)
     time.sleep(1.2)
     ex.shutdown()
     node.close()
@@ -129,6 +134,12 @@ def test_node():
     assert ears.wheel[0][2].drive.steering_angle == 0.0 and abs(ears.wheel[-1][2].drive.steering_angle - 0.15) < 1e-6
     gap = np.diff([s for _, s, k in ears.imu if s < t_out - 0.05])
     assert 0.95 < gap.max() < 1.6, f'IMU gap {gap.max():.2f} s'
+    # native_latch: only after the restart (the first ESP32 sends no output frame), 0.5 s clock, until disarmed at 4 s
+    ls = ears.latch
+    assert abs(len(ls) - 350) < 20 and all(j['epoch'] == '00000002' for _, j in ls), len(ls)
+    assert all(b['sequence'] == a['sequence'] + 1 for (_, a), (_, b) in zip(ls, ls[1:]))
+    assert abs(ls[0][1]['delta_rad'] - 0.15) < 1e-6 and ls[0][1]['a_cmd_mps2'] == 0.5
+    assert all(-0.001 < rx - 1e-9 * j['stamp_ns'] < 0.05 for rx, j in ls)
     text = '\n'.join(msg for _, msg in lines)
     for want in ('ESP32 connected', 'ESP32 is running: boot number 00000001', 'NO IMU SAMPLES', 'IMU back',
                  'ESP32 LOST', 'ESP32 not connected', 'ESP32 RESTARTED: boot number 00000002', 'ARMED',

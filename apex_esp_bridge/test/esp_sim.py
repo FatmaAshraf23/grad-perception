@@ -36,9 +36,10 @@ def hand_test(drive=2.0, turn_deg=360.0, front_deg=12.0, left_deg=10.0, dt=0.01)
 
 def esp_bytes(t, gyro, accel, speed, mount=np.eye(3), boot=0x1234ABCD, t0_us=20_200, settle=200, seed=0,
               noise=1.0, bias=(-0.06, -0.025, -0.017), steering=None, axes_confirmed=False, healthy=None, held=None,
-              wheel_ok=None):
+              wheel_ok=None, output=None):
     """-> [bytes sent in step k]. mount: rows = the car's front, left, up in IMU axes (IMU = mount^T * car).
-    held[k]: the IMU does not answer, its last values and time are repeated. healthy / wheel_ok [k]: the flags."""
+    held[k]: the IMU does not answer, its last values and time are repeated. healthy / wheel_ok [k]: the flags.
+    output[k] = (flags, steering, accel): also send the output frame of firmware profile 12."""
     rng = np.random.default_rng(seed)
     g = gyro @ mount + np.asarray(bias) + noise * rng.normal(0, 0.0012, gyro.shape)
     a = accel @ mount + noise * rng.normal(0, 0.02, accel.shape)
@@ -69,6 +70,10 @@ def esp_bytes(t, gyro, accel, speed, mount=np.eye(3), boot=0x1234ABCD, t0_us=20_
             struct.pack_into('<3I4B', d, 88, 0, 0, 0, 4 if ok else 0, 0 if ok else 3, 0, int(axes_confirmed))
             struct.pack_into('<4I', d, 104, 0, 0, 0, 11)
             b += fr.make_frame(fr.DIAGNOSTIC, 1, bytes(d))
+        if output is not None:
+            f, st_out, a_out = output[k]
+            b += fr.make_frame(fr.OUTPUT, 1, struct.pack('<4B5IQ2f', f, 0, 0, 0, boot, k + 1, 1, 1, 1, rep - 50,
+                                                         st_out, a_out))
         if k % 100 == 0:
             b += fr.make_frame(fr.SYNC_TIME, 1, struct.pack('<Q', rep))
         out.append(b)
